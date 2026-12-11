@@ -11,10 +11,12 @@
 #include <unistd.h>
 
 #include <atomic>
-#include <new>
 #include <climits>
 #include <cstring>
 #include <ctime>
+#include <deque>
+#include <new>
+#include <unordered_set>
 
 #include "commpage.h"
 #include "darwin.h"
@@ -76,6 +78,7 @@ struct Knote {
   uint64_t interval; // timers, in absolute ticks (0: one-shot)
   bool in_epoll;
   bool sock_connected;  // EVFILT_SOCK: connect completed, now watching for disconnect
+  uint64_t sock_cookie; // SO_COOKIE of ident at registration so dup() aliases also arm
   bool wl_woken;     // workloop sync waiter: SYNC_WAKE arrived
   uint32_t p_execs, p_forks;  // EVFILT_PROC: the target's counters when last seen
   uint32_t p_pending;         // EVFILT_PROC: NOTE_* bits not yet delivered
@@ -231,10 +234,16 @@ void wl_hash_insert(uint64_t id, int kq) {
   wl_hash_rebuild();
 }
 
+#ifndef SO_COOKIE
+#define SO_COOKIE 57
+#endif
+
 int g_epoll = -1;
 pthread_t g_epoll_thread;
-constexpr int kSockBits = 1024;
-uint64_t g_sock_connecting[kSockBits / 64];
+constexpr size_t kMaxCookieTrack = 8192;
+std::unordered_set<uint64_t> g_connecting_cookies;
+std::deque<uint64_t> g_connecting_cookie_fifo;
+std::unordered_set<int> g_connecting_fds;
 std::atomic<uint32_t> g_timer_seq{0};
 pthread_t g_timer_thread;
 bool g_threads_started = false;
@@ -286,16 +295,39 @@ void port_ready(uint64_t cookie) {
   activate(i);
 }
 
+uint64_t get_sock_cookie(int fd) {
+  if (fd < 0) return 0;
+  uint64_t cookie = 0;
+  socklen_t len = sizeof cookie;
+  if (getsockopt(fd, SOL_SOCKET, SO_COOKIE, &cookie, &len) == 0 && cookie != 0) return cookie;
+  return 0;
+}
+
 void set_sock_connecting(int fd, bool v) {
-  if (fd < 0 || fd >= kSockBits) return;
-  uint64_t bit = 1ull << (fd & 63);
-  if (v) g_sock_connecting[fd >> 6] |= bit;
-  else g_sock_connecting[fd >> 6] &= ~bit;
+  if (fd < 0) return;
+  uint64_t cookie = get_sock_cookie(fd);
+  if (v) {
+    if (cookie != 0) {
+      if (g_connecting_cookies.insert(cookie).second) {
+        g_connecting_cookie_fifo.push_back(cookie);
+        while (g_connecting_cookie_fifo.size() > kMaxCookieTrack) {
+          g_connecting_cookies.erase(g_connecting_cookie_fifo.front());
+          g_connecting_cookie_fifo.pop_front();
+        }
+      }
+    } else {
+      g_connecting_fds.insert(fd);
+    }
+  } else {
+    g_connecting_fds.erase(fd);
+  }
 }
 
 bool is_sock_connecting(int fd) {
   if (fd < 0) return false;
-  if (fd < kSockBits) return (g_sock_connecting[fd >> 6] & (1ull << (fd & 63))) != 0;
+  uint64_t cookie = get_sock_cookie(fd);
+  if (cookie != 0 && g_connecting_cookies.find(cookie) != g_connecting_cookies.end()) return true;
+  if (g_connecting_fds.find(fd) != g_connecting_fds.end()) return true;
   sockaddr_storage ss{};
   socklen_t len = sizeof ss;
   return getpeername(fd, reinterpret_cast<sockaddr*>(&ss), &len) == 0;
@@ -559,8 +591,31 @@ void kick_timers() {
 void epoll_arm(int i) {
   Knote& k = g_knotes[i];
   if (k.in_epoll || !epoll_events(k)) return;
+  int fd = static_cast<int>(k.kev.ident);
+  if (k.kev.filter == EVFILT_SOCK) {
+    if (!is_sock_connecting(fd)) return;
+  } else if (!is_sock_connecting(fd)) {
+    // Unconnected, non-listening AF_INET/AF_INET6 SOCK_STREAM sockets sit in TCP_CLOSE
+    // where Linux tcp_poll() returns EPOLLHUP immediately; defer epoll registration until
+    // connect() or listen() so EVFILT_READ/EVFILT_WRITE do not race with EV_EOF before SYN.
+    int domain = 0, type = 0;
+    socklen_t len = sizeof domain;
+    if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &len) == 0 &&
+        (domain == AF_INET || domain == AF_INET6) &&
+        (len = sizeof type, getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) == 0) &&
+        type == SOCK_STREAM) {
+      int listening = 0;
+      len = sizeof listening;
+      if (getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &len) != 0 || !listening) {
+        sockaddr_storage ss{};
+        len = sizeof ss;
+        if (getpeername(fd, reinterpret_cast<sockaddr*>(&ss), &len) != 0) return;
+        set_sock_connecting(fd, true);
+      }
+    }
+  }
   k.in_epoll = true;
-  update_epoll(static_cast<int>(k.kev.ident));
+  update_epoll(fd);
 }
 
 void timer_set(Knote& k) {
@@ -688,11 +743,13 @@ int apply(int kq, const Kev& c) {
       case EVFILT_READ:
       case EVFILT_WRITE:
         if (fcntl(static_cast<int>(c.ident), F_GETFD) < 0) { detach_knote(i); return d::EBADF_; }
-        epoll_arm(i);
+        k.sock_cookie = get_sock_cookie(static_cast<int>(c.ident));
+        if (k.enabled) epoll_arm(i);
         break;
       case EVFILT_SOCK:
         if (fcntl(static_cast<int>(c.ident), F_GETFD) < 0) { detach_knote(i); return d::EBADF_; }
-        if (is_sock_connecting(static_cast<int>(c.ident))) epoll_arm(i);
+        k.sock_cookie = get_sock_cookie(static_cast<int>(c.ident));
+        if (k.enabled && is_sock_connecting(static_cast<int>(c.ident))) epoll_arm(i);
         break;
       case EVFILT_USER:
         if (c.fflags & NOTE_TRIGGER) activate(i);
@@ -1303,9 +1360,25 @@ namespace {
 void socket_connecting(int fd) {
   KevHold h;
   set_sock_connecting(fd, true);
+  const uint64_t cookie = get_sock_cookie(fd);
   for (int i = 0; i < g_knote_end; ++i) {
     auto& k = g_knotes[i];
-    if (k.used && !k.dying && k.kev.ident == uint64_t(fd) && k.kev.filter == EVFILT_SOCK) epoll_arm(i);
+    if (!k.used || k.dying || !k.enabled) continue;
+    const bool match = (cookie != 0 && k.sock_cookie == cookie) || k.kev.ident == uint64_t(fd);
+    if (match && (k.kev.filter == EVFILT_SOCK || k.kev.filter == EVFILT_READ || k.kev.filter == EVFILT_WRITE))
+      epoll_arm(i);
+  }
+}
+
+void socket_listening(int fd) {
+  KevHold h;
+  const uint64_t cookie = get_sock_cookie(fd);
+  for (int i = 0; i < g_knote_end; ++i) {
+    auto& k = g_knotes[i];
+    if (!k.used || k.dying || !k.enabled) continue;
+    const bool match = (cookie != 0 && k.sock_cookie == cookie) || k.kev.ident == uint64_t(fd);
+    if (match && (k.kev.filter == EVFILT_READ || k.kev.filter == EVFILT_WRITE))
+      epoll_arm(i);
   }
 }
 
@@ -1335,7 +1408,9 @@ void reset_after_fork() {
   new (&g_lock) Lock();
   g_kev_wakes = nullptr;
   g_busy_waiters = 0;
-  memset(g_sock_connecting, 0, sizeof g_sock_connecting);
+  g_connecting_cookies.clear();
+  g_connecting_cookie_fifo.clear();
+  g_connecting_fds.clear();
   // Only what the parent used is written: the tables are megabytes, and a page that is
   // written becomes this process's own (every guest process is a fork of its parent).
   for (int i = 0; i < g_knote_end; ++i) {

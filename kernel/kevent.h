@@ -12,6 +12,7 @@ namespace idroid::kevent {
 
 trap::Sys kqueue_create();
 void socket_connecting(int fd);
+void socket_listening(int fd);
 void fd_closed(int fd);
 trap::Sys workloop_ctl(const uint64_t* a);  // kqueue_workloop_ctl
 // In a new process: no knotes, kqueues or helper threads.

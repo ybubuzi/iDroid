@@ -14,6 +14,8 @@
 #include <string>
 
 #include "battery.h"
+#include "wifi.h"
+#include "mdns_bridge.h"
 #include "gpu.h"
 #include "hostlink.h"
 #include "commpage.h"
@@ -42,7 +44,7 @@ void usage() {
   fprintf(stderr,
           "usage: ikernel --root DIR [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
           "[--panel-port N] [--refresh HZ] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... "
-          "[--scratch DIR] [--battery-socket PATH] "
+          "[--scratch DIR] [--battery-socket PATH] [--wifi-socket PATH] [--mdns-socket PATH] "
           "/guest/program [args...]\n");
   exit(2);
 }
@@ -84,6 +86,8 @@ int main(int argc, char** argv) {
   const char* gpu_host = nullptr;
   const char* scratch = nullptr;
   const char* battery_socket = nullptr;
+  const char* wifi_socket = nullptr;
+  const char* mdns_socket = nullptr;
   int first_pid = -1;
   const char* envs[64];
   int nenv = 0;
@@ -117,6 +121,8 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--pid") && i + 1 < argc) first_pid = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--panel-port") && i + 1 < argc) hostlink::g_port = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--battery-socket") && i + 1 < argc) battery_socket = argv[++i];
+    else if (!strcmp(argv[i], "--wifi-socket") && i + 1 < argc) wifi_socket = argv[++i];
+    else if (!strcmp(argv[i], "--mdns-socket") && i + 1 < argc) mdns_socket = argv[++i];
     else if (!strcmp(argv[i], "--refresh") && i + 1 < argc) {
       // The panel's refresh rate. The framebuffer here reports no timing, so Core Animation
       // takes its display's beat from its default (60 a second) or from this variable of its
@@ -151,6 +157,7 @@ int main(int argc, char** argv) {
     size_t slash = d.find_last_of('/');
     if (slash != std::string::npos) d.resize(slash);
     hostlink::g_volume_socket = strdup((d + "/volume.sock").c_str());
+    mdns::g_socket_path = mdns_socket ? strdup(mdns_socket) : strdup((d + "/mdns.sock").c_str());
   }
   {
     // A boot starts with no POSIX shared memory objects.
@@ -170,6 +177,10 @@ int main(int argc, char** argv) {
   iokit::init();
   if (battery_socket && hostlink::serve_battery(battery_socket) && !battery::wait_for_report())
     logf("ikernel: battery link: no initial reading");
+  wifi::init();
+  if (wifi_socket && hostlink::serve_wifi(wifi_socket) && !wifi::wait_for_report())
+    logf("ikernel: wifi link: no initial reading");
+  mdns::start(mdns::g_socket_path);
   // launchd is pid 1; other first programs (tests) get an ordinary pid, since pid 1
   // makes dyld point stdin/stdout/stderr at /dev/null.
   if (first_pid < 0) first_pid = strcmp(program, "/sbin/launchd") == 0 ? 1 : 100;

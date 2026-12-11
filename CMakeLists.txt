@@ -41,6 +41,8 @@ add_executable(ikernel
   kernel/memobj.cpp
   kernel/iokit.cpp
   kernel/battery.cpp
+  kernel/wifi.cpp
+  kernel/mdns_bridge.cpp
   kernel/hostlink.cpp
   kernel/threads.cpp
   kernel/kevent.cpp

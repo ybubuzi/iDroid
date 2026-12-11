@@ -11,6 +11,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- The first-run guide: the firmware's download (DownloadService) and the checks. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -18,14 +19,14 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application
-        android:label="iDroid"
+        android:label="iDroid NetFix"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
         android:extractNativeLibs="true"
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/Panel">
         <activity
-            android:name=".MainActivity"
+            android:name="dev.idroid.panel.MainActivity"
             android:exported="true"
             android:screenOrientation="portrait"
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation">
@@ -39,32 +40,32 @@
         <!-- The settings, in a task of their own: opening them from the launcher's shortcut
              (which clears the task it starts in) leaves iOS's task as it is. -->
         <activity
-            android:name=".SettingsActivity"
+            android:name="dev.idroid.panel.SettingsActivity"
             android:exported="false"
             android:label="@string/settings_title"
             android:theme="@android:style/Theme.Material.NoActionBar"
-            android:taskAffinity="dev.idroid.panel.settings"
+            android:taskAffinity="dev.idroid.panel.netfix.settings"
             android:screenOrientation="portrait" />
         <activity
-            android:name=".SetupActivity"
+            android:name="dev.idroid.panel.SetupActivity"
             android:exported="false"
             android:theme="@android:style/Theme.Material.NoActionBar"
             android:screenOrientation="portrait" />
         <!-- The logs' archives, to the app they are shared with (LogShare). -->
         <provider
-            android:name=".LogProvider"
-            android:authorities="dev.idroid.panel.logs"
+            android:name="dev.idroid.panel.LogProvider"
+            android:authorities="dev.idroid.panel.netfix.logs"
             android:exported="false"
             android:grantUriPermissions="true" />
         <service
-            android:name=".DownloadService"
+            android:name="dev.idroid.panel.DownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
         <!-- IPA files shared to iDroid or opened with it: installed in iOS (Installer).
              File managers give IPA files whatever type they like; these are the ones seen,
              and the activity looks at the name (Installer at the contents). -->
         <activity
-            android:name=".InstallActivity"
+            android:name="dev.idroid.panel.InstallActivity"
             android:exported="true"
             android:label="@string/ipa_target"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"

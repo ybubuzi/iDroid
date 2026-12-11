@@ -19,7 +19,7 @@ import java.io.FileNotFoundException;
  * read-only, to an app the share's intent grants the one it names. Not exported.
  */
 public final class LogProvider extends ContentProvider {
-    static final String AUTHORITY = "dev.idroid.panel.logs";
+    static final String AUTHORITY = "dev.idroid.panel.netfix.logs";
 
     static File dir(Context c) {
         return new File(c.getCacheDir(), "logs");

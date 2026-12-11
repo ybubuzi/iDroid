@@ -18,7 +18,7 @@ import java.util.concurrent.LinkedBlockingQueue;
  */
 final class PanelLink {
     /** The port a system serves the link on unless another program has it (Kernel.panelPort). */
-    static final int PORT = 27042;
+    static final int PORT = 27142;
     private static final int FRAME = 0x42464449;  // 'IDFB'
     static final int POWER = 0x57504449;  // 'IDPW': also the first thing a server sends
     private static final int TOUCH = 0x43544449;  // 'IDTC'

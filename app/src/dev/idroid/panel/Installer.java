@@ -43,7 +43,7 @@ import java.util.zip.ZipInputStream;
  */
 final class Installer {
     private static final String TAG = "iDroid";
-    static final String ACTION = "dev.idroid.panel.INSTALL";
+    static final String ACTION = "dev.idroid.panel.netfix.INSTALL";
     private static final ExecutorService worker = Executors.newSingleThreadExecutor();
 
     private Installer() { }

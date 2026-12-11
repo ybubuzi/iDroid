@@ -3,6 +3,8 @@
 #include "proc.h"
 
 #include "battery.h"
+#include "wifi.h"
+#include "mdns_bridge.h"
 #include "gpu.h"
 #include "hostlink.h"
 #include "identity.h"
@@ -35,6 +37,10 @@
 
 namespace idroid {
 extern char g_exe_path[1024];
+namespace trap {
+void net_fd_closed(int fd);
+void net_fd_duped(int oldfd, int newfd);
+}  // namespace trap
 }
 
 namespace idroid::proc {
@@ -49,10 +55,16 @@ constexpr int kMaxProcs = 512;
 pid_t fork_guest() {
   battery::before_fork();
   hostlink::battery_before_fork();
+  wifi::before_fork();
+  hostlink::wifi_before_fork();
+  mdns::before_fork();
   hostlink::volume_before_fork();
   pid_t child = ::fork();
   const int saved_errno = errno;
   hostlink::volume_after_fork(child == 0);
+  mdns::after_fork(child == 0);
+  hostlink::wifi_after_fork(child == 0);
+  wifi::after_fork(child == 0);
   hostlink::battery_after_fork(child == 0);
   battery::after_fork(child == 0);
   errno = saved_errno;
@@ -599,8 +611,19 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
           }
           break;
         }
-        case 1: close(fd); break;                                      // CLOSE
-        case 2: { int nfd; memcpy(&nfd, act + 8, 4); dup2(fd, nfd); break; }  // DUP2
+        case 1:
+          kevent::fd_closed(fd);
+          trap::net_fd_closed(fd);
+          close(fd);
+          break;                                      // CLOSE
+        case 2: {
+          int nfd;
+          memcpy(&nfd, act + 8, 4);
+          kevent::fd_closed(nfd);
+          trap::net_fd_closed(nfd);
+          if (dup2(fd, nfd) >= 0) trap::net_fd_duped(fd, nfd);
+          break;
+        }  // DUP2
         case 3: { int fl = fcntl(fd, F_GETFD); if (fl >= 0) fcntl(fd, F_SETFD, fl & ~FD_CLOEXEC); break; }
         case 5: path::chdir(reinterpret_cast<const char*>(act + 8)); break;  // CHDIR
         default: ILOG(kMissing, "posix_spawn file action %d", type); break;
@@ -609,7 +632,11 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   }
   if (flags & 0x4000) {  // CLOEXEC_DEFAULT: descriptors no action named are closed
     for (int fd = 0; fd < 1024; ++fd)
-      if (!keep[fd] && fd != kLogFd) close(fd);
+      if (!keep[fd] && fd != kLogFd) {
+        kevent::fd_closed(fd);
+        trap::net_fd_closed(fd);
+        close(fd);
+      }
   }
   if (flags & 0x400) setsid();  // SETSID
   if (setexec) note_exec();

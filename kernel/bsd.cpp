@@ -39,6 +39,7 @@
 #include "proc.h"
 #include "trap.h"
 #include "vm.h"
+#include "wifi.h"
 #include "gen/trap_names.inc"
 
 namespace idroid { extern char g_exe_path[1024]; }
@@ -50,6 +51,8 @@ Sys proc_info(Ctx& c, const uint64_t* a);
 Sys proc_info_extended_id(Ctx& c, const uint64_t* a);
 bool net_call(int n, const uint64_t* a, Sys* out);
 void net_fd_closed(int fd);
+void net_fd_duped(int oldfd, int newfd);
+bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out);
 bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out);
 const char* mount_point(int32_t fsid);
 bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out);
@@ -932,6 +935,11 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return host(r);
     }
     case B_write: case B_write_nocancel: {
+      {
+        Sys route_res;
+        if (wifi::handle_route_write(static_cast<int>(a[0]), a[1], a[2], &route_res))
+          return route_res;
+      }
       if (log_on(Log::kTrap) && a[2] < 1024) {
         char t[200];
         size_t m = a[2] < sizeof t - 1 ? a[2] : sizeof t - 1;
@@ -1025,7 +1033,12 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_open_dprotected_np: return do_open(d::AT_FDCWD_, a[0], static_cast<int>(a[1]), static_cast<int>(a[4]));
     case B_openat_dprotected_np: return do_open(static_cast<int64_t>(a[0]), a[1], static_cast<int>(a[2]), static_cast<int>(a[5]));
     case B_openat: case B_openat_nocancel: return do_open(static_cast<int64_t>(a[0]), a[1], static_cast<int>(a[2]), static_cast<int>(a[3]));
-    case B_dup: return host(dup(static_cast<int>(a[0])));
+    case B_dup: {
+      int from = static_cast<int>(a[0]);
+      Sys r = host(dup(from));
+      if (!r.err) net_fd_duped(from, static_cast<int>(r.v0));
+      return r;
+    }
     case B_dup2: {
       int from = static_cast<int>(a[0]), to = static_cast<int>(a[1]);
       if (to == kLogFd) return Sys::fail(d::EBADF_);
@@ -1033,7 +1046,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         kevent::fd_closed(to);
         net_fd_closed(to);
       }
-      return host(dup2(from, to));
+      Sys r = host(dup2(from, to));
+      if (!r.err) net_fd_duped(from, to);
+      return r;
     }
     case B_dup3: {
       int from = static_cast<int>(a[0]), to = static_cast<int>(a[1]), flags = static_cast<int>(a[2]);
@@ -1044,7 +1059,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         kevent::fd_closed(to);
         net_fd_closed(to);
       }
-      return host(dup3(from, to, (flags & d::O_CLOEXEC_) ? O_CLOEXEC : 0));
+      Sys r = host(dup3(from, to, (flags & d::O_CLOEXEC_) ? O_CLOEXEC : 0));
+      if (!r.err) net_fd_duped(from, to);
+      return r;
     }
     case B_fstat64: {
       int fd = static_cast<int>(a[0]);
@@ -1154,9 +1171,22 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (static_cast<uint32_t>(a[1]) == 0x40087468u) {  // TIOCGWINSZ
         return host(ioctl(static_cast<int>(a[0]), 0x5413, gp<void>(a[2])));
       }
+      {
+        Sys net_res;
+        if (net_ioctl(static_cast<int>(a[0]), static_cast<uint32_t>(a[1]), a[2], &net_res))
+          return net_res;
+      }
+      {
+        Sys wifi_res;
+        if (wifi::handle_ioctl(static_cast<int>(a[0]), static_cast<uint32_t>(a[1]), a[2], &wifi_res))
+          return wifi_res;
+      }
       switch (static_cast<uint32_t>(a[1])) {
-        case 0x800c6502u:  // SIOCSKEVFILT: the kernel event socket's filter
-          return Sys::ok();
+        case 0x800c6502u: {  // SIOCSKEVFILT: the kernel event socket's filter
+          Sys kev_res;
+          wifi::set_kev_filter(static_cast<int>(a[0]), a[2], &kev_res);
+          return kev_res;
+        }
         case 0xc0644e03u:  // CTLIOCGINFO (struct ctl_info: id, name[96]): any name has id 1
           if (a[2]) { uint32_t id = 1; memcpy(gp<void>(a[2]), &id, 4); }
           return Sys::ok();
