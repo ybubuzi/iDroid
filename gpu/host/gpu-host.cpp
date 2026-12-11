@@ -2047,7 +2047,9 @@ class Host {
         for (uint64_t o = sizeof(RgfxCommandBuffer); o + sizeof(RgfxOpHeader) <= record.size();) {
           RgfxOpHeader h;
           memcpy(&h, record.data() + o, sizeof h);
-          if (h.len < sizeof h || h.len % 8) break;
+          // The op is the record's, whole: a length past it is a record cut short, and its
+          // body is not read.
+          if (h.len < sizeof h || h.len % 8 || h.len > record.size() - o) break;
           if (h.tag == 1) {
             ++c.passes;
             if (g_trace) {

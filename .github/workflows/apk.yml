@@ -56,7 +56,9 @@ jobs:
           cache-dependency-path: tools/fwprep/go.sum
 
       # reims-vgpu's build (Rust) is most of the time: its dependencies, its target directory and
-      # the two working copies themselves are kept between runs, per pinned sources and patches.
+      # the two working copies themselves are kept between runs, per pinned sources (gpu/sources.lock)
+      # and patches. scripts/gpu-sources.sh is in no key: a change to it changes no source, and it
+      # brings a kept working copy to what it would make anew.
       # The working copies are kept because cargo goes by the sources' times: a new clone is
       # newer than a kept target directory, and every crate of the two is built again.
       - uses: actions/cache@v6
@@ -66,7 +68,7 @@ jobs:
             ~/.cargo/git
             work/src/reims-vgpu
             work/src/metal2vulkan
-          key: gpu2-${{ hashFiles('scripts/gpu-sources.sh', 'gpu/patches/**') }}
+          key: gpu2-${{ hashFiles('gpu/sources.lock', 'gpu/patches/**') }}
           restore-keys: gpu2-
 
       # Turnip and what loads it (scripts/build-gpu.sh driver), built from the pinned Mesa and
@@ -76,7 +78,7 @@ jobs:
         id: driver
         with:
           path: build/gpu/driver
-          key: driver-${{ hashFiles('scripts/gpu-sources.sh', 'scripts/build-gpu.sh', 'scripts/source-terms.py', 'gpu/host/vulkan_shim.*', 'gpu/env.sh', '.github/workflows/apk.yml') }}
+          key: driver-${{ hashFiles('gpu/sources.lock', 'scripts/build-gpu.sh', 'scripts/source-terms.py', 'gpu/host/vulkan_shim.*', 'gpu/env.sh', '.github/workflows/apk.yml') }}
 
       # The Metal bundle is built from the same sources and this tree's gpu/bundle alone, with
       # the Xcode this file names: kept whole, and not built where nothing of that changed.
@@ -86,7 +88,7 @@ jobs:
           path: |
             build/gpu/bundle/reims-graphics.bundle
             build/gpu/bundle-watch/reims-graphics.bundle
-          key: bundle-${{ hashFiles('scripts/gpu-sources.sh', 'gpu/patches/**', 'gpu/bundle/**', 'gpu/env.sh', 'scripts/build-gpu.sh', '.github/workflows/apk.yml') }}
+          key: bundle-${{ hashFiles('gpu/sources.lock', 'gpu/patches/**', 'gpu/bundle/**', 'gpu/env.sh', 'scripts/build-gpu.sh', '.github/workflows/apk.yml') }}
 
       - name: GPU sources
         run: |

@@ -54,6 +54,7 @@ final class PanelLink {
     private int port = PORT;
     private volatile Socket socket;
     private long touchTime;  // the time the server has for the touches and samples that follow
+    private volatile boolean ringer = true;  // the ring/silent switch: at ring (ringer())
     private Thread reader, writer;
 
     PanelLink(Listener listener, android.content.Context context) {
@@ -132,6 +133,16 @@ final class PanelLink {
         send(packet(KEY).putInt(0x0C).putInt(usage).putInt(down ? 1 : 0).putInt(0));
     }
 
+    /** The ring/silent switch's position: at ring, or at silent. Each new server is told it. */
+    void ringer(boolean ring) {
+        ringer = ring;
+        sendRinger();
+    }
+
+    private void sendRinger() {  // the telephony page's Ringer key, down at ring
+        send(packet(KEY).putInt(0x0B).putInt(0x2E).putInt(ringer ? 1 : 0).putInt(0));
+    }
+
     /** A wheel's turn (a watch's Digital Crown), in a scroll event's units: positive scrolls down. */
     void wheel(float turn) {
         send(packet(WHEEL).putFloat(turn).putInt(0).putInt(0).putInt(0));
@@ -161,6 +172,7 @@ final class PanelLink {
                 }
                 // The pictures the GPU's host shows come as its buffers (DisplayLink), not here.
                 if (DisplayLink.LOADED) send(packet(NO_PICTURES).putInt(1).putInt(0).putInt(0).putInt(0));
+                sendRinger();
                 listener.onConnection(this, true);
                 notified = true;
                 DataInputStream in = new DataInputStream(s.getInputStream());

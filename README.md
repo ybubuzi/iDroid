@@ -184,7 +184,7 @@ Other people's work in the repository and in the app stays under its own license
   under the GNU GPL (version 2 or later) or LGPL (version 3 or later); the patches, and
   `gpu/bundle/compat/` that the bundle's build uses, carry those licenses
   (`GPL-2.0-or-later OR LGPL-3.0-or-later`). The app carries the two built from their
-  sources at the commits `scripts/gpu-sources.sh` pins, with these patches.
+  sources at the commits `gpu/sources.lock` pins, with these patches.
 - `tools/fwprep/aea/` is blacktop's, under the MIT license
   ([its LICENSE](tools/fwprep/aea/LICENSE)).
 

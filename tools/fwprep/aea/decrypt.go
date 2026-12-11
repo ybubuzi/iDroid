@@ -16,6 +16,7 @@ import (
 	"runtime"
 
 	"github.com/blacktop/lzfse-cgo"
+	"github.com/ulikunitz/xz"
 	"golang.org/x/crypto/hkdf"
 	"golang.org/x/sync/errgroup"
 )
@@ -295,6 +296,18 @@ func (d *segmentDecoder) decrypt(r io.ReaderAt, job decryptSegment, compression 
 		case LZVN:
 			if n := lzfse.DecodeLZVNBuffer(data, d.decoded[:size+1]); n != uint(size) {
 				return nil, fmt.Errorf("invalid LZVN segment %d size: got %d; expected %d", job.index, n, size)
+			}
+		case LZMA:
+			xr, err := xz.NewReader(bytes.NewReader(data))
+			if err != nil {
+				return nil, fmt.Errorf("failed to create LZMA reader for segment %d: %w", job.index, err)
+			}
+			if _, err := io.ReadFull(xr, plain); err != nil {
+				return nil, fmt.Errorf("failed to read LZMA segment %d: %w", job.index, err)
+			}
+			var extra [1]byte
+			if n, err := xr.Read(extra[:]); n != 0 || err != io.EOF {
+				return nil, fmt.Errorf("invalid LZMA segment %d size or checksum", job.index)
 			}
 		case ZLIB:
 			zr, err := zlib.NewReader(bytes.NewReader(data))

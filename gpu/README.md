@@ -29,6 +29,7 @@ same thing as adb's shell user, for development.
 | Path | What |
 | --- | --- |
 | `gpu/patches/` | this tree's changes to the two upstream sources, each against one commit, a series of patches for each, one change a patch: `reims-vgpu/` (the library's Android port, its Android window, the bundle's iOS changes) and `metal2vulkan/` (driver workarounds, the floor's optional features, the XR10 blends). `reims-vgpu/prepare.sh` runs `android-as-linux.py`, the mechanical first step of the port, on the pinned commit before the series: the patches hold only what was written by hand ([The patches](#the-patches)) |
+| `gpu/sources.lock` | the upstream sources and the commit of each this tree is made against |
 | `gpu/host/` | `gpu-host`, and `vulkan_shim.c`, the Vulkan loader of a host given `--driver` (Turnip through libadrenotools, [docs/gpu/adreno-740-turnip.md](../docs/gpu/adreno-740-turnip.md)) |
 | `gpu/bundle/compat/` | what the iOS SDK lacks for the bundle's build: a few headers, and the link stub of the private IOGPU framework; `watch/`: two constants of Metal that watchOS's does not export, for the watch's bundle (the same objects linked once more and marked as watchOS's, `build/gpu/bundle-watch`, which `build-apk.sh` packs as `assets/gpu-watch`) |
 | `gpu/record/` | `record-device.c` writes what a driver reads of a device before it opens a context; `adreno840.igdv` is that record of an Adreno 840 (ikernel `--gpu-record FILE` answers the bundle from it with no host: a device object and nothing drawn) |
@@ -333,7 +334,8 @@ scripts/gpu-sources.sh save     # the working copy's commits -> gpu/patches/NAME
 - **A change to an existing patch** goes into that patch's commit:
   `git commit --fixup=<its commit>`, then `git rebase -i --autosquash refs/idroid/base`. Then
   `save`; only the patches that changed are written again.
-- **A newer upstream commit:** change the pin in `scripts/gpu-sources.sh` and run it. It fetches
+- **A newer upstream commit:** change the source's line in `gpu/sources.lock` and run
+  `scripts/gpu-sources.sh`. It fetches
   the commit, prepares it and applies the series three-way. Where a patch no longer applies,
   `git am` stops at that patch with the conflict in the files: resolve it, `git am --continue`,
   and `save` once the series is through. A patch upstream has taken whole is left out, and the
@@ -346,6 +348,12 @@ The patches of a source apply in order, and a later one may build on an earlier 
 `iDroid:` in a message names the commit of this repository (and its pull request) the change came
 with. What `save` writes does not depend on whose git writes it, so a patch's file changes only
 where its commit does.
+
+`scripts/test-gpu-patches.sh` checks the series as commits, in working copies of its own
+(`build/gpu-patches`): that they apply and read as a `save` would write them, and that each commit
+compiles by itself (`cargo check` of metal2vulkan's translator and runtime and of reims-vgpu's
+Vulkan and graphics crates, on a Linux host). The `GPU patches` workflow runs it where the
+patches, the pins or these scripts change.
 
 ## Licenses
 

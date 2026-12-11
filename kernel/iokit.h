@@ -8,6 +8,9 @@
 
 namespace idroid::iokit {
 
+// Allocates the shared input queue before guest processes fork.
+void init_input();
+
 // Answers an IOKit MIG request (ids 2800..2899) sent to the main port or to an IOKit
 // object. Returns false if the routine is not one handled here.
 bool serve(mig::Kobj kind, const mig::Request& rq, mig::ReplySpec& out);

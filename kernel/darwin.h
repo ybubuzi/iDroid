@@ -70,6 +70,8 @@ static_assert(sizeof(stat64_) == 144);
 struct stat;
 namespace idroid::darwin {
 void stat_from_linux(const struct ::stat& in, stat64_* out);
+// Darwin's dev_t from Linux's: the major in the top 8 bits, the minor in the low 24.
+int32_t dev_from_linux(uint64_t dev);
 
 // The guest runs as root, the host process as an ordinary user: permission bits that
 // would lock the owner out (a 0555 directory, a 0444 file) are kept on the host with

@@ -16,28 +16,36 @@ causes, all fixed in [v0.2](https://github.com/tiann/iDroid/releases/tag/v0.2):
 **Uninstall v0.1 first**, then install the latest release and let it download and prepare the
 firmware again: a system v0.1 prepared does not get the fixes.
 
-## Fixed after v0.4, not yet released
+## Fixed in v0.5
 
-These are fixed on `main` but not in [v0.4](https://github.com/tiann/iDroid/releases/tag/v0.4);
-they come with the next release, and need no new issue:
+Seen on v0.4 and fixed in [v0.5](https://github.com/tiann/iDroid/releases/tag/v0.5), which installs
+over it and keeps the iOS system; these need no new issue:
 
 - **Safari's page stays black or white, or freezes after its first frame**, while Safari's own bar
   still answers: `com.apple.WebKit.GPU` aborted on a `TwoPlaneBlend` pipeline the GPU host refused
   (#113, #294). #152 draws those blends in the shader.
+- **The boot stays on the Apple logo**, every Control widget trapping: #342, fixed by #356.
+- **The screen freezes a second after the Home Screen shows** on the Adreno 740, with the phone
+  getting hot: #367, fixed by #396.
+- **No sound from music, videos or ringtones**: #491.
 - **An IPA whose `Info.plist` is an XML property list is refused** as having no bundle identifier:
   #208, fixed by #336.
+- **Flutter apps open to a black screen**: #341.
 
-What v0.3 had that v0.4 fixed (Settings freezing, the Adreno 740, the battery level, the wallpaper,
-the 5.10 kernels) is in [v0.4's notes](https://github.com/tiann/iDroid/releases/tag/v0.4).
+The rest of what v0.5 fixed and brought (haptics, the motion sensors, Home from Android's Back) is
+in [its notes](https://github.com/tiann/iDroid/releases/tag/v0.5).
 
-Still open in v0.4 and on `main`:
+Still open in v0.5 and on `main`:
 
 - **iOS shows Wi-Fi off and no cellular service.** iOS reaches the Internet through Android's
   connection whatever these show (#96): try a page in Safari. iOS has no cellular modem; showing
   Android's Wi-Fi in iOS is #235.
 - **No network in some apps, or in all of iOS**: #210.
 - **Photos draws a photo black at full size** (its thumbnail draws): #193.
-- **Android's navigation gestures or keys get in the way of iOS's** (Home, Back): #87.
+- **Android's navigation gestures get in the way of iOS's** swipe up from the bottom and its
+  swipes down from the top: #87. For the Home Screen, v0.5 takes a Back gesture from the right
+  edge of the screen, or the Back button. A swipe an iOS app takes from the right edge itself
+  (Safari's forward) does not reach it for that.
 
 ## How long it takes
 

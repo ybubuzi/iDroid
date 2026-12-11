@@ -1,0 +1,535 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E5=88=98=E4=BC=81=E7=BF=94?= <iwyxdxl@gmail.com>
+Date: Fri, 11 Dec 2026 16:57:14 +0800
+Subject: [PATCH] A single-sample R32Float colour that cannot blend adds
+ through an ordered attachment read
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+WebKit accumulates signed path coverage in a single-sample R32Float attachment with additive
+blending (ONE + ONE, ADD). Some Vulkan devices render to R32_SFLOAT and cannot blend into it
+(no COLOR_ATTACHMENT_BLEND), and a narrower attachment loses the small contributions of edges
+that add and cancel.
+
+The attachment stays R32. Where the device does not blend it and the render path orders colour
+input-attachment reads by primitive (rasterizationOrderColorAttachmentAccess, on the existing
+ordered-subpass path), the fragment shader reads the previous red value and adds the source in
+float32 (ChannelWrite::OrderedAdd), and the pipeline writes the sum with the Vulkan blend
+disabled. A compile without the input attachment asks for it
+(RuntimeInput::OrderedColorInput), which the runtime takes as an in-place-only refusal. The
+linker keeps the input-attachment set's number for a shader that uses no texture arrays, as
+WebKit's stroke shader does. A device that blends R32_SFLOAT blends it as before.
+
+The device enables rasterization-order colour attachment access where it has it: the Lavapipe
+device and restricted enable chains are regenerated, and the runtime's sources' hash with them.
+SEMANTICS_VERSION 2426, ARTIFACT_FORMAT_VERSION 625 (ChannelWrite::OrderedAdd),
+RUNTIME_VERSION 2596 (the enabled features decide which attachment path runs).
+
+Test: ordered_r32_add_reads_the_input_only_without_native_blend.
+
+iDroid: #238
+Upstream-Status: Pending
+Signed-off-by: 刘企翔 <iwyxdxl@gmail.com>
+---
+ crates/metal2vulkan-runtime/src/floor.rs      |  4 ++
+ crates/metal2vulkan-runtime/src/render.rs     |  8 +++
+ .../runtime-sources.sha256                    |  2 +-
+ .../platform/enables/opened_chains.txt        | 12 ++--
+ crates/metal2vulkan/src/cache/codec.rs        |  2 +-
+ crates/metal2vulkan/src/cache/mod.rs          |  6 +-
+ crates/metal2vulkan/src/device/enables.rs     | 13 ++--
+ .../metal2vulkan/src/device/tests/enables.rs  |  2 -
+ crates/metal2vulkan/src/error/mod.rs          |  2 +
+ .../src/lower/stage_io/color_write.rs         | 63 +++++++++++++++++--
+ .../metal2vulkan/src/lower/stage_io/plan.rs   |  2 +-
+ .../metal2vulkan/src/pipeline/color_writes.rs | 28 ++++++++-
+ crates/metal2vulkan/src/pipeline/compile.rs   | 10 +++
+ .../src/pipeline/link/graphics.rs             |  9 ++-
+ .../metal2vulkan/src/pipeline/lower_inputs.rs |  2 +
+ .../tests/engine_extended_range/targets.rs    | 63 +++++++++++++++++++
+ 16 files changed, 204 insertions(+), 24 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
+index d2120f45a091e8ac35405b3f4033111f659628d1..07c04c5b7f4ff35115146cf667d2578f5cbe509e 100644
+--- a/crates/metal2vulkan-runtime/src/floor.rs
++++ b/crates/metal2vulkan-runtime/src/floor.rs
+@@ -262,6 +262,8 @@ pub(crate) fn shader_extension(name: &CStr) -> Option<VkExtension> {
+         Some(VkExtension::KhrMaintenance8)
+     } else if name == ash::ext::line_rasterization::NAME {
+         Some(VkExtension::ExtLineRasterization)
++    } else if name == ash::ext::rasterization_order_attachment_access::NAME {
++        Some(VkExtension::ExtRasterizationOrderAttachmentAccess)
+     } else if name == ash::ext::attachment_feedback_loop_layout::NAME {
+         Some(VkExtension::ExtAttachmentFeedbackLoopLayout)
+     } else if name == ash::ext::border_color_swizzle::NAME {
+@@ -997,6 +999,7 @@ pub(crate) const ENABLED: &[&[Feature]] = &[
+     PORTABILITY_STATED,
+     OPTIONAL,
+     ATTACHMENT_READS,
++    RASTER_ORDER,
+     STEP_RATES,
+     MIN_LOD_CLAMPS,
+     FILL_MODES,
+@@ -1029,6 +1032,7 @@ pub(crate) fn creation_extensions() -> impl Iterator<Item = &'static CStr> {
+     (DEVICE_EXTENSIONS.iter())
+         .chain(OPTIONAL_EXTENSIONS)
+         .chain(ATTACHMENT_READ_EXTENSIONS)
++        .chain(RASTER_ORDER_EXTENSIONS)
+         .chain(BORDER_SWIZZLE_EXTENSIONS)
+         .chain(BARYCENTRIC_EXTENSIONS)
+         .chain(INDIRECT_COMMANDS)
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index 5aa73fe8a75fc8be2e68132bd7e1326d74f0ec9a..01f3c21e687ce1f3b60acb929f66b2eebffdf46a 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -2098,6 +2098,14 @@ fn is_in_place_only_refusal(error: &Error) -> bool {
+     let Error::Translation { error: inner, .. } = error else {
+         return false;
+     };
++    if matches!(
++        inner,
++        metal2vulkan::error::Error::NeedsInput(
++            metal2vulkan::error::RuntimeInput::OrderedColorInput
++        )
++    ) {
++        return true;
++    }
+     let metal2vulkan::error::Error::Unsupported(u) = inner else {
+         return false;
+     };
+diff --git a/crates/metal2vulkan-validation/runtime-sources.sha256 b/crates/metal2vulkan-validation/runtime-sources.sha256
+index a5f161a1a662fcea108741d142f8acabb8c3f7cf..3ce0f37c60ca401a25f5a4060026ee851fe674f2 100644
+--- a/crates/metal2vulkan-validation/runtime-sources.sha256
++++ b/crates/metal2vulkan-validation/runtime-sources.sha256
+@@ -1 +1 @@
+-62f4dd0f0b1a807a6deaa8e7bde98aa30231bb90ced5ff24cb83969ca33ea841
++afa2b5e30482e1b5e75870c93cb3ef1301c02c4293d5d5a6f2c115df560a886c
+diff --git a/crates/metal2vulkan-validation/src/candidate/platform/enables/opened_chains.txt b/crates/metal2vulkan-validation/src/candidate/platform/enables/opened_chains.txt
+index a9de9ad4ed973545909a0eb1a394cd7fc8dee0ef..32dbbb36e3e8f475922851282e2bc992ecacb0cc 100644
+--- a/crates/metal2vulkan-validation/src/candidate/platform/enables/opened_chains.txt
++++ b/crates/metal2vulkan-validation/src/candidate/platform/enables/opened_chains.txt
+@@ -4,10 +4,10 @@ amd-780m-radv device 95e8c0f359d5cfcf31363cd5813c3caf79e3b8e55f0078c25aa5571d899
+ amd-780m-radv restricted 789f341ac795a21c3233c81cf020de88647aa7fd014f78d28f54d937b7bd027c members=84 extensions=13
+ amd-rdna2-apu-radv device 95e8c0f359d5cfcf31363cd5813c3caf79e3b8e55f0078c25aa5571d899301ff members=86 extensions=25
+ amd-rdna2-apu-radv restricted 789f341ac795a21c3233c81cf020de88647aa7fd014f78d28f54d937b7bd027c members=84 extensions=13
+-gate-lavapipe device 43eb8ee770c181b6a5d2124b4dce6d3ee3c886fd2378f466dfe69c957b232c0c members=84 extensions=23
+-gate-lavapipe restricted 3aa019d050a64bda1d351f6b056e647d4fba43d45f4cb80cda66a039c16c35ad members=82 extensions=11
+-gate-lavapipe-x86_64 device 43eb8ee770c181b6a5d2124b4dce6d3ee3c886fd2378f466dfe69c957b232c0c members=84 extensions=23
+-gate-lavapipe-x86_64 restricted 3aa019d050a64bda1d351f6b056e647d4fba43d45f4cb80cda66a039c16c35ad members=82 extensions=11
++gate-lavapipe device f4dc3db61ef6353cf3feef843cfd00b7fc10cd5c82ccd0e48b97cb6187294621 members=85 extensions=24
++gate-lavapipe restricted ee19b71f74b88e429b8b4c2d747b70c65812eedd7978423fbaca254f8ccc4a0b members=83 extensions=12
++gate-lavapipe-x86_64 device f4dc3db61ef6353cf3feef843cfd00b7fc10cd5c82ccd0e48b97cb6187294621 members=85 extensions=24
++gate-lavapipe-x86_64 restricted ee19b71f74b88e429b8b4c2d747b70c65812eedd7978423fbaca254f8ccc4a0b members=83 extensions=12
+ intel-arl-anv device f8c7e75ee7cf9673e0ed617c6a4e5cecf586d3c3b137a4be4bc05cecc16a715c members=84 extensions=24
+ intel-arl-anv restricted 194c479f071823fbd61a27a91f81259cd6647843956d7dbd47d2413b1871f08d members=82 extensions=12
+ intel-irisxe-anv device 5efa5dba61fe2b8250cd96ed7158a4d99bd1f28420638529a8a46fec33b05d95 members=80 extensions=23
+@@ -16,8 +16,8 @@ intel-irisxe-rplp-anv device 5efa5dba61fe2b8250cd96ed7158a4d99bd1f28420638529a8a
+ intel-irisxe-rplp-anv restricted 5e20e707e07ab8f7c2ac590f56c3e0e4cd621c8981f92f588432c1b8d38b1a91 members=78 extensions=11
+ intel-uhd770-rpls-anv device 5efa5dba61fe2b8250cd96ed7158a4d99bd1f28420638529a8a46fec33b05d95 members=80 extensions=23
+ intel-uhd770-rpls-anv restricted 5e20e707e07ab8f7c2ac590f56c3e0e4cd621c8981f92f588432c1b8d38b1a91 members=78 extensions=11
+-lavapipe device 43eb8ee770c181b6a5d2124b4dce6d3ee3c886fd2378f466dfe69c957b232c0c members=84 extensions=23
+-lavapipe restricted 3aa019d050a64bda1d351f6b056e647d4fba43d45f4cb80cda66a039c16c35ad members=82 extensions=11
++lavapipe device f4dc3db61ef6353cf3feef843cfd00b7fc10cd5c82ccd0e48b97cb6187294621 members=85 extensions=24
++lavapipe restricted ee19b71f74b88e429b8b4c2d747b70c65812eedd7978423fbaca254f8ccc4a0b members=83 extensions=12
+ moltenvk-m3 device 0c4b55ee5a6a4d072d45373ef257437c35f6dc2de0ae3c8a33a05d94ba6b82f7 members=83 extensions=21
+ moltenvk-m3 restricted 35b0bd1e4875d96dd84177fb4f474d447b5f249234669abde0a1afaabd9a433e members=81 extensions=9
+ nvidia-pascal-linux device b54556941039f74a15d8f2f30e6eeb5e9dc020c3bfe9cc8144acd1baa23e8cde members=78 extensions=19
+diff --git a/crates/metal2vulkan/src/cache/codec.rs b/crates/metal2vulkan/src/cache/codec.rs
+index da427cd13e8d0c1de523cac6d5960ed83ca3afa2..0864216c90ffb7a58d72e19839d86f0443a36268 100644
+--- a/crates/metal2vulkan/src/cache/codec.rs
++++ b/crates/metal2vulkan/src/cache/codec.rs
+@@ -1169,7 +1169,7 @@ codec_enum! {
+     ChannelWrite {
+         Unorm { bits }, Snorm { bits, blended }, Srgb, FloatTowardZero { mantissa, signed }, Device,
+         FloatNearestEven { mantissa, signed }, BlendedNearestEven { mantissa, signed },
+-        HalfUnorm { bits },
++        HalfUnorm { bits }, OrderedAdd,
+     }
+     ExtendedRange {
+         Bgr10 { srgb }, Bgra10 { srgb }, Planes { srgb }, R10X6, Rg10X12, R10X6Srgb, Rg10X12Srgb,
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 3229ec94483cdbcc8d9f3c806d0e4728a524166c..5269245cf2d8f44cc3795fb87933964fd00ce529 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -60,7 +60,7 @@ mod tests;
+ /// unchanged version, and its bless records the version. Independent of the crate's version and of
+ /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2425;
++pub const SEMANTICS_VERSION: u32 = 2426;
+ 
+ /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
+ /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
+@@ -70,7 +70,7 @@ pub const SEMANTICS_VERSION: u32 = 2425;
+ /// re-typed in an encoded type, its `codec` body or its `envelope`. A variant removed while its tag
+ /// stays unused needs no bump: an entry holding it fails to decode, which is a miss. The commit that
+ /// bumps it says what changed; this comment keeps no history.
+-pub const ARTIFACT_FORMAT_VERSION: u32 = 624;
++pub const ARTIFACT_FORMAT_VERSION: u32 = 625;
+ 
+ /// The version of what this crate gives a runtime for the runs of a compiled pipeline, beside the
+ /// compile: the device a run opens and what it enables, the Vulkan and Metal vocabularies a runtime
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 624;
+ /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
+ /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
+ /// keeps no history.
+-pub const RUNTIME_VERSION: u32 = 2595;
++pub const RUNTIME_VERSION: u32 = 2596;
+ 
+ /// Writes a digest as lowercase hex.
+ pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {
+diff --git a/crates/metal2vulkan/src/device/enables.rs b/crates/metal2vulkan/src/device/enables.rs
+index b4c2207444bc6eed99c3b6914c266b75b1e716c1..70e5c380b3bdb674af5deb736e7820e9209bdba1 100644
+--- a/crates/metal2vulkan/src/device/enables.rs
++++ b/crates/metal2vulkan/src/device/enables.rs
+@@ -404,9 +404,8 @@ fn facts(ext: VkExtension) -> ExtensionFacts {
+         E::ExtShaderImageAtomicInt64 => fact(false, None, &[]),
+         // Described, never enabled: the core reads none of its properties.
+         E::ExtSampleLocations => fact(false, None, &[]),
+-        // Described, never enabled: a framebuffer fetch is ordered between draws alone on every
+-        // device (`lower::fragment::fetch`), so the core reads none of its features.
+-        E::ExtRasterizationOrderAttachmentAccess => fact(false, None, &[]),
++        // Ordered input reads implement additive blending on unblendable R32 attachments.
++        E::ExtRasterizationOrderAttachmentAccess => fact(true, None, &[]),
+         E::KhrDynamicRendering => fact(false, Some(3), &[]),
+         // Object and mesh functions. `VK_KHR_spirv_1_4` is core at the 1.2 floor.
+         E::ExtMeshShader => fact(true, None, &[]),
+@@ -571,7 +570,13 @@ fn closed(
+     let mut out = EnableSet::new();
+     for f in features {
+         let x = f.exposure();
+-        if !x.exposed(api, &usable) {
++        if !x.exposed(api, &usable)
++            || matches!(
++                f,
++                VkFeature::RasterizationOrderDepthAttachmentAccess
++                    | VkFeature::RasterizationOrderStencilAttachmentAccess
++            )
++        {
+             continue;
+         }
+         let exposing = x.extensions_at(api).iter().find(|e| usable.contains(e));
+diff --git a/crates/metal2vulkan/src/device/tests/enables.rs b/crates/metal2vulkan/src/device/tests/enables.rs
+index a099cd3179af1f1167d726c07fe683960b59b688..6605b16609850c154cd55f41fce8727108b779ea 100644
+--- a/crates/metal2vulkan/src/device/tests/enables.rs
++++ b/crates/metal2vulkan/src/device/tests/enables.rs
+@@ -73,7 +73,6 @@ fn recommendations_are_closed_fixed_points_on_every_committed_profile() {
+             VkFeature::ShaderFmaFloat32,
+             VkFeature::ShaderFloat8,
+             VkFeature::ShaderImageInt64Atomics,
+-            VkFeature::RasterizationOrderColorAttachmentAccess,
+             VkFeature::RasterizationOrderDepthAttachmentAccess,
+             VkFeature::RasterizationOrderStencilAttachmentAccess,
+         ];
+@@ -82,7 +81,6 @@ fn recommendations_are_closed_fixed_points_on_every_committed_profile() {
+             VkExtension::KhrShaderFma,
+             VkExtension::ExtShaderFloat8,
+             VkExtension::ExtShaderImageAtomicInt64,
+-            VkExtension::ExtRasterizationOrderAttachmentAccess,
+         ] {
+             assert!(!rec.extensions.contains(&e), "{stem}: {e:?}");
+         }
+diff --git a/crates/metal2vulkan/src/error/mod.rs b/crates/metal2vulkan/src/error/mod.rs
+index 9eef716df9d5ad6822c337491873d12a49f3ac40..0c364de624cb607fac09d377da8a4261ac8e0a72 100644
+--- a/crates/metal2vulkan/src/error/mod.rs
++++ b/crates/metal2vulkan/src/error/mod.rs
+@@ -1584,6 +1584,8 @@ pub enum VaryingCause {
+ #[non_exhaustive]
+ #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+ pub enum RuntimeInput {
++    /// An additive R32Float output requires its ordered subpass input.
++    OrderedColorInput,
+     /// The format of a storage texture on a profile that cannot access it without one: the
+     /// slot's `StorageImageChoice`.
+     StorageTextureFormat { slot: SlotRef },
+diff --git a/crates/metal2vulkan/src/lower/stage_io/color_write.rs b/crates/metal2vulkan/src/lower/stage_io/color_write.rs
+index 71dd32a4545d35dc1e8436070726a554da92fc46..3f070e9e7d86ad100b5d3010b9115f82e773a903 100644
+--- a/crates/metal2vulkan/src/lower/stage_io/color_write.rs
++++ b/crates/metal2vulkan/src/lower/stage_io/color_write.rs
+@@ -49,13 +49,43 @@ use crate::spirv::ids::Value;
+ /// Plan the write of a fragment function's output of form `f` to color attachment `color`
+ /// (dual-source index 0), through an output variable (see the module docs). `nan_free`: every value the function returns there is a constant none of whose lanes is
+ /// a NaN, which stores no NaN.
+-pub(crate) fn plan(cx: &mut SelectCx<'_>, color: u32, f: Form, nan_free: bool) {
++pub(crate) fn plan(
++    cx: &mut SelectCx<'_>,
++    color: u32,
++    f: Form,
++    nan_free: bool,
++) -> Result<(), crate::error::Error> {
+     if cx.stage != Stage::Fragment {
+-        return;
++        return Ok(());
+     }
+     let Some(rules) = cx.inputs.color_writes.get(&color).copied() else {
+-        return;
++        return Ok(());
+     };
++    if rules[0] == Some(ChannelWrite::OrderedAdd) {
++        use crate::pipeline::sym::{PushField, SampledType};
++        if !cx.inputs.input_attachments.contains_key(&color) {
++            return Err(crate::error::Error::NeedsInput(
++                crate::error::RuntimeInput::OrderedColorInput,
++            ));
++        }
++        if f.float_fmt() != Some(FloatFmt::F32) || cx.inputs.multisampled {
++            return Err(crate::error::Unsupported::not_implemented(
++                crate::error::Feature::FramebufferFetch,
++            )
++            .into());
++        }
++        cx.families
++            .fragment
++            .inputs
++            .insert(color, SampledType::Float);
++        cx.families.fragment.in_place_colors.insert(color, false);
++        cx.push.insert(PushField::FetchedColor {
++            color,
++            texels: SampledType::Float,
++        });
++        cx.facts
++            .insert(crate::pipeline::facts::RuntimeFact::FramebufferFetch { color });
++    }
+     cx.families
+         .stage_io
+         .interface
+@@ -85,6 +115,7 @@ pub(crate) fn plan(cx: &mut SelectCx<'_>, color: u32, f: Form, nan_free: bool) {
+             // The pipeline's rounding mode, which the function applies.
+             (rule @ ChannelWrite::FloatNearestEven { .. }, Some(_)) => *slot = Some(rule),
+             (ChannelWrite::BlendedNearestEven { .. }, _) => blended = true,
++            (ChannelWrite::OrderedAdd, _) => {}
+             (_, Some(_)) => device = true,
+         }
+     }
+@@ -98,7 +129,7 @@ pub(crate) fn plan(cx: &mut SelectCx<'_>, color: u32, f: Form, nan_free: bool) {
+         cx.precision.insert(PrecisionNote::DeviceNanEncoding);
+     }
+     if !lanes.iter().any(Option::is_some) {
+-        return;
++        return Ok(());
+     }
+     let sp = &mut cx.families.stage_io;
+     sp.rounded.insert(color, lanes);
+@@ -106,6 +137,7 @@ pub(crate) fn plan(cx: &mut SelectCx<'_>, color: u32, f: Form, nan_free: bool) {
+     if let Err(at) = listed.binary_search(&color) {
+         listed.insert(at, color);
+     }
++    Ok(())
+ }
+ 
+ /// Whether the device stores the NaN a fragment function writes to a half-float channel from its
+@@ -124,6 +156,29 @@ pub(crate) fn round(
+     f: Form,
+     x: Value,
+ ) -> BResult<Value> {
++    if cx
++        .plan
++        .families
++        .stage_io
++        .interface
++        .color_writes
++        .get(&color)
++        .is_some_and(|rules| rules[0] == Some(ChannelWrite::OrderedAdd))
++    {
++        let previous = crate::lower::fragment::input::texel(cx, fb, color)?;
++        let red = fb.composite_extract(previous, &[0])?;
++        let source = if f.lanes == 1 {
++            x
++        } else {
++            fb.composite_extract(x, &[0])?
++        };
++        let sum = fb.binary_no_contraction(crate::spirv::ir::BinOp::FAdd, source, red)?;
++        return if f.lanes == 1 {
++            Ok(sum)
++        } else {
++            fb.composite_insert(sum, x, &[0])
++        };
++    }
+     let Some(rules) = cx.plan.families.stage_io.rounded.get(&color).copied() else {
+         return Ok(x);
+     };
+diff --git a/crates/metal2vulkan/src/lower/stage_io/plan.rs b/crates/metal2vulkan/src/lower/stage_io/plan.rs
+index 11cb8426c5ee68feea05690a7e3540f2ebf5fbd7..48c4aa5fc5af50dc65d117b297201b7ea58bc69a 100644
+--- a/crates/metal2vulkan/src/lower/stage_io/plan.rs
++++ b/crates/metal2vulkan/src/lower/stage_io/plan.rs
+@@ -2347,7 +2347,7 @@ pub fn entry(cx: &mut SelectCx<'_>) -> Result<(), Error> {
+                 ..
+             } if cx.stage == Stage::Fragment => {
+                 let nan_free = super::returns_no_nan(cx, o.field);
+-                super::color_write::plan(cx, color, link.form, nan_free);
++                super::color_write::plan(cx, color, link.form, nan_free)?;
+                 Some(color)
+             }
+             _ => None,
+diff --git a/crates/metal2vulkan/src/pipeline/color_writes.rs b/crates/metal2vulkan/src/pipeline/color_writes.rs
+index 8471786908121febf6a79b5f3e687f405cbb84f1..9326fec56940e18dcb82da88d9b0b00c2005d33b 100644
+--- a/crates/metal2vulkan/src/pipeline/color_writes.rs
++++ b/crates/metal2vulkan/src/pipeline/color_writes.rs
+@@ -113,6 +113,30 @@ fn metal_rules(
+     p: &DeviceProfile,
+ ) -> Option<[Option<ChannelWrite>; 4]> {
+     let c = colors.get(attachment as usize).copied().flatten()?;
++    use crate::device::{FormatUsage, VkFeature};
++    if c.pixel_format == metal::PixelFormat::R32Float
++        && c.blending_enabled
++        && c.write_mask.contains(metal::ColorWriteMask::RED)
++        && c.source_rgb_blend_factor == metal::BlendFactor::One
++        && c.destination_rgb_blend_factor == metal::BlendFactor::One
++        && c.rgb_blend_operation == metal::BlendOperation::Add
++        && attachment < crate::pipeline::IN_PLACE_COLORS
++        && !p.supports_format(
++            crate::vk::Format::R32_SFLOAT,
++            FormatUsage::ColorAttachmentBlend,
++        )
++        && p.fields()
++            .enabled
++            .features
++            .contains(&VkFeature::RasterizationOrderColorAttachmentAccess)
++        && !p
++            .fields()
++            .enabled
++            .features
++            .contains(&VkFeature::AttachmentFeedbackLoopLayout)
++    {
++        return Some([Some(ChannelWrite::OrderedAdd), None, None, None]);
++    }
+     if word_color(attachment, &c, alpha_to_coverage, p).is_some() {
+         return None;
+     }
+@@ -134,7 +158,9 @@ fn metal_rules(
+ fn lowered(rule: ChannelWrite) -> ChannelWrite {
+     match rule {
+         _ if half_float(rule) => rule,
+-        ChannelWrite::FloatNearestEven { .. } | ChannelWrite::BlendedNearestEven { .. } => rule,
++        ChannelWrite::FloatNearestEven { .. }
++        | ChannelWrite::BlendedNearestEven { .. }
++        | ChannelWrite::OrderedAdd => rule,
+         _ => ChannelWrite::Device,
+     }
+ }
+diff --git a/crates/metal2vulkan/src/pipeline/compile.rs b/crates/metal2vulkan/src/pipeline/compile.rs
+index f20a1ab00efb5d465d505f3a306fdb71628c895b..c4742529cd52e762920c6a8826cbea5fc792b3b6 100644
+--- a/crates/metal2vulkan/src/pipeline/compile.rs
++++ b/crates/metal2vulkan/src/pipeline/compile.rs
+@@ -3183,6 +3183,16 @@ fn lower_bounded<K>(
+         unbound,
+     );
+     let mut requirements = module.requirements.clone();
++    if interface
++        .io
++        .color_writes
++        .values()
++        .any(|rules| rules[0] == Some(crate::pipeline::lower_inputs::ChannelWrite::OrderedAdd))
++    {
++        requirements
++            .features
++            .insert(crate::device::VkFeature::RasterizationOrderColorAttachmentAccess);
++    }
+     // Every sample, gather and comparison is the device's own sampler's, which the stage records
+     // and requires.
+     if plan.families.sampler.device_sampling {
+diff --git a/crates/metal2vulkan/src/pipeline/link/graphics.rs b/crates/metal2vulkan/src/pipeline/link/graphics.rs
+index 2dc36234f74af0025ff6f7e9c7d83350942147a1..b6daac0817b8f7f038ec1c9e96cb583d444ddacd 100644
+--- a/crates/metal2vulkan/src/pipeline/link/graphics.rs
++++ b/crates/metal2vulkan/src/pipeline/link/graphics.rs
+@@ -520,7 +520,14 @@ pub fn graphics_state(
+                     });
+                     let keeps_zero =
+                         fs.is_some_and(|f| color_writes::keeps_zero(&f.io, index as u32, a));
+-                    let replaced = stored && color_writes::replaces(a) && !keeps_zero;
++                    let ordered_add = fs
++                        .and_then(|f| f.io.color_writes.get(&(index as u32)))
++                        .is_some_and(|rules| {
++                            rules[0]
++                                == Some(crate::pipeline::lower_inputs::ChannelWrite::OrderedAdd)
++                        });
++                    let replaced =
++                        ordered_add || (stored && color_writes::replaces(a) && !keeps_zero);
+                     // An extended-range attachment no first output writes (every attachment of a
+                     // pipeline without a fragment function) is left as it is, as Metal leaves an
+                     // unwritten attachment (the module docs), so its blend changes nothing: it
+diff --git a/crates/metal2vulkan/src/pipeline/lower_inputs.rs b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
+index 07fa49f1ddda8c20b5c674ffeefa42fe94268448..9fa801c5ee05ee0e14b8c6532cddd041a4b8a3ec 100644
+--- a/crates/metal2vulkan/src/pipeline/lower_inputs.rs
++++ b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
+@@ -1087,6 +1087,8 @@ pub enum ChannelWrite {
+         /// The channel has a sign bit.
+         signed: bool,
+     },
++    /// Add the source red to the R32Float subpass input in rasterization order.
++    OrderedAdd,
+     /// A unorm channel of `bits` bits of a packed 16-bit format (`B5G6R5Unorm`, `A1BGR5Unorm`,
+     /// `ABGR4Unorm`, `BGR5A1Unorm`): the value rounded to a half first (to nearest even, a
+     /// finite value from 65520 up to infinity), then as [`ChannelWrite::Unorm`]'s: clamped to
+diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
+index fec9857633d05e3a0930d91099dad17ea59bbef0..f24b49a0fd32ae6eca5b219c75936f390ebf0d49 100644
+--- a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
++++ b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
+@@ -1206,3 +1206,66 @@ fn uncovered_two_plane_and_bgr10_blends_require_ordered_input_attachments() {
+         assert!(is_format_refusal(&e), "bgr10 unordered {name}: {e:?}");
+     }
+ }
++
++#[test]
++fn ordered_r32_add_reads_the_input_only_without_native_blend() {
++    use crate::device::{Device, VkExtension, VkFeature};
++    let Some(bc) = fixture() else { return };
++    let mut desc = crate::pipeline::testing::description("lavapipe").unwrap();
++    desc.features
++        .remove(&VkFeature::AttachmentFeedbackLoopLayout);
++    desc.extensions
++        .insert(VkExtension::ExtRasterizationOrderAttachmentAccess);
++    let r = pipeline_of(PixelFormat::R32Float, ColorWriteMask::RED, true);
++    for (native, ordered) in [(false, false), (false, true), (true, false), (true, true)] {
++        if ordered {
++            desc.features.insert(VkFeature::RasterizationOrderColorAttachmentAccess);
++        } else {
++            desc.features.remove(&VkFeature::RasterizationOrderColorAttachmentAccess);
++        }
++        let flags = &mut desc
++            .formats
++            .formats
++            .get_mut(&vk::Format::R32_SFLOAT)
++            .unwrap()
++            .optimal_tiling;
++        let bit = vk::FormatFeatureFlags2::COLOR_ATTACHMENT_BLEND.as_raw();
++        *flags = vk::FormatFeatureFlags2::from_raw(if native {
++            flags.as_raw() | bit
++        } else {
++            flags.as_raw() & !bit
++        });
++        let dev = Device::from_queries(desc.clone()).unwrap();
++        let p = dev.profile();
++        let v = compile(&bc, "rt6_fill_vertex", p).unwrap();
++        let mut inputs = fragment_inputs(&r, p);
++        if ordered && !native {
++            assert!(matches!(
++                compile_with(&bc, "rt6_fill_rgba32float", p, &inputs),
++                Err(Error::NeedsInput(RuntimeInput::OrderedColorInput))
++            ));
++        }
++        inputs.input_attachments =
++            crate::pipeline::color_writes::input_attachments(&r.color_attachments, false, p);
++        let f = compile_with(&bc, "rt6_fill_rgba32float", p, &inputs).unwrap();
++        let linked = link(&[&v, &f], &render(&r), p);
++        if !native && !ordered {
++            assert!(f.interface.in_place_colors.is_empty());
++            assert!(matches!(linked, Err(Error::Unsupported(_))));
++            continue;
++        }
++        let linked = linked.unwrap();
++        let color = linked.graphics.as_ref().unwrap().color_attachments[0].unwrap();
++        assert_eq!(color.format, vk::Format::R32_SFLOAT);
++        assert_eq!(color.blend.is_some(), native);
++        assert_eq!(
++            f.requirements
++                .features
++                .contains(&VkFeature::RasterizationOrderColorAttachmentAccess),
++            !native
++        );
++        assert_eq!(!f.interface.in_place_colors.is_empty(), !native);
++        let words = relocate(&f, &linked.table).unwrap();
++        check_words_valid(&words, &f.requirements, p).unwrap();
++    }
++}

@@ -459,7 +459,9 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
         case 0x2: case 0x200: o.put64(static_cast<uint64_t>(st.st_size)); break;
         case 0x4: case 0x400: o.put64(static_cast<uint64_t>(st.st_blocks) * 512); break;
         case 0x8: case 0x10: o.put32(4096); break;
-        case 0x20: o.put32(static_cast<uint32_t>(st.st_rdev)); break;
+        case 0x20:  // ATTR_FILE_DEVTYPE
+          o.put32(static_cast<uint32_t>(d::dev_from_linux(st.st_rdev)));
+          break;
         case 0x40: o.put32(0); break;
         case 0x80: o.put32(1); break;
         case 0x100: o.ref("", 0); break;

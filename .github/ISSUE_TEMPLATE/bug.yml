@@ -30,7 +30,7 @@ body:
     attributes:
       label: App version
       description: The version the settings show.
-      placeholder: "0.3"
+      placeholder: "0.5"
     validations:
       required: true
 

@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zshadowultra <88608810+zshadowultra@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 23:22:08 +0530
+Subject: [PATCH] A device the runtime does not open says why on stderr
+
+Unopened::refuse counts the refusal and gives its kind; the reason (the runtime's device-creation
+error, or why there is no device) went nowhere a user could read. It is printed to stderr, which
+the host's probe log holds, so the detail of a floor a GPU is under reaches the log the app
+shows on a failed probe.
+
+iDroid: #148
+Upstream-Status: Pending
+---
+ crates/reims-vgpu-vulkan/src/rt_platform/device.rs | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
+index 43791541588e4808cc7fb0942771ca7ff4fde4e6..e8527d4255754c04a9851f7b389232973e5dafde 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
+@@ -1493,6 +1493,7 @@ pub enum Unopened {
+ impl Unopened {
+     /// Counts the refusal at `sel` ([`super::unbuilt::rt_refused_create`]); its kind.
+     pub fn refuse(&self, sel: &'static str) -> RtRefusal {
++        eprintln!("reims-vgpu: {}", match self { Unopened::Rt(error) => error as &dyn std::fmt::Display, Unopened::NoDevice(why) => why });
+         match self {
+             Unopened::Rt(error) => rt_refused_create(sel, error),
+             Unopened::NoDevice(why) => {

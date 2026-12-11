@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/blacktop/lzfse-cgo"
+	"github.com/ulikunitz/xz"
 	"golang.org/x/crypto/hkdf"
 )
 
@@ -53,7 +54,7 @@ func TestDecryptSegmentLZVN(t *testing.T) {
 		{"valid", LZVN, len(plain), ""},
 		{"short output", LZVN, len(plain) + 1, "invalid LZVN segment"},
 		{"overlong output", LZVN, len(plain) - 1, "invalid LZVN segment"},
-		{"LZMA is not LZVN", LZMA, len(plain), "unsupported compression type: LZMA"},
+		{"LZ4 is unsupported", LZ4, len(plain), "unsupported compression type: LZ4"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			segment := job
@@ -73,5 +74,51 @@ func TestDecryptSegmentLZVN(t *testing.T) {
 				t.Fatal("decrypted segment differs from the original plaintext")
 			}
 		})
+	}
+}
+
+func TestDecryptSegmentLZMA(t *testing.T) {
+	plain := bytes.Repeat([]byte("iDroid AEA LZMA segment\n"), 64)
+	var stream bytes.Buffer
+	zw, err := xz.NewWriter(&stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := zw.Write(plain); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	compressed := stream.Bytes()
+
+	job := decryptSegment{
+		cluster:    1,
+		index:      3,
+		clusterPRK: bytes.Repeat([]byte{0x42}, sha256.Size),
+		header: SegmentHeader{
+			CompressedSize:   uint32(len(compressed)),
+			DecompressedSize: uint32(len(plain)),
+			Checksum:         sha256.Sum256(plain),
+		},
+	}
+	keyInfo := binary.LittleEndian.AppendUint32([]byte(SegmentKeyInfo), job.index)
+	var key headerKey
+	if err := binary.Read(hkdf.Expand(sha256.New, job.clusterPRK, keyInfo), binary.LittleEndian, &key); err != nil {
+		t.Fatal(err)
+	}
+	encrypted, err := cryptCTR(compressed, key.Key[:], key.IV[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	job.mac = getHMAC(key.MAC[:], encrypted, nil)
+
+	var decoder segmentDecoder
+	got, err := decoder.decrypt(bytes.NewReader(encrypted), job, LZMA, Sha256)
+	if err != nil {
+		t.Fatalf("LZMA segment: %v", err)
+	}
+	if !bytes.Equal(got, plain) {
+		t.Fatal("decrypted LZMA segment differs from the original plaintext")
 	}
 }

@@ -374,6 +374,58 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       n = r.ports(&name, &disp, 1);
       return 0;
     }
+    case gen::MIG_mach_eventlink_create: {
+      // (task) option -> the two ends, two port descriptors. MELC_OPTION_WITH_COPYIN (2),
+      // counts kept at addresses in the caller, is not supported (by XNU either).
+      if (kind != Kobj::kTask || (arg<uint32_t>(rq, 0) & 2)) {
+        n = r.simple(KERN_NOT_SUPPORTED);
+        return 0;
+      }
+      uint32_t names[2], disp[2] = {MACH_MSG_TYPE_MOVE_SEND, MACH_MSG_TYPE_MOVE_SEND};
+      ipc::eventlink_create(names);
+      n = r.ports(names, disp, 2);
+      return 0;
+    }
+    case gen::MIG_task_create_identity_token: {
+      // (task) -> a token naming the task, which another process can pass back for a port
+      // of it (Core Audio's converters bill shared memory to their client this way). The
+      // pid with the task's index: a token outlives its task, whose slot is reused.
+      const int t = static_cast<int>(rq.kobj_data);
+      const int32_t pid = ipc::pid_of_task(t);
+      if (kind != Kobj::kTask || pid < 0) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      uint32_t name = ipc::kobject_port(Kobj::kTaskIdentityToken, static_cast<uint64_t>(pid) << 32 | static_cast<uint32_t>(t)),
+               disp = MACH_MSG_TYPE_MOVE_SEND;
+      n = r.ports(&name, &disp, 1);
+      return 0;
+    }
+    case gen::MIG_task_identity_token_get_task_port: {
+      // (token) flavor -> the task's port: every flavor is the task port here, as
+      // task_get_special_port has it.
+      if (kind != Kobj::kTaskIdentityToken) break;
+      const int t = static_cast<int>(static_cast<uint32_t>(rq.kobj_data));
+      uint32_t name = ipc::task_port_name(t, static_cast<int32_t>(rq.kobj_data >> 32)), disp = MACH_MSG_TYPE_MOVE_SEND;
+      n = name ? r.ports(&name, &disp, 1) : r.simple(KERN_INVALID_ARGUMENT);
+      return 0;
+    }
+    case gen::MIG_mach_eventlink_destroy:
+      if (kind != Kobj::kEventlink) break;
+      n = r.simple(static_cast<int>(ipc::eventlink_destroy(rq.remote)));
+      return 0;
+    case gen::MIG_mach_eventlink_associate:
+      // (eventlink) thread, the copyin addresses and masks (unsupported, as above), option:
+      // MELA_OPTION_ASSOCIATE_ON_WAIT (1) associates whichever thread waits. Which thread
+      // was named is not kept (a thread's port here can be made again), only that one was.
+      if (kind != Kobj::kEventlink) break;
+      n = r.simple(static_cast<int>(ipc::eventlink_associate(
+          rq.remote, rq.size >= 84 && (arg<uint32_t>(rq, 32) & 1) ? ipc::kEventlinkOnWait : ipc::kEventlinkThread)));
+      return 0;
+    case gen::MIG_mach_eventlink_disassociate:
+      if (kind != Kobj::kEventlink) break;
+      n = r.simple(static_cast<int>(ipc::eventlink_associate(rq.remote, ipc::kEventlinkNoThread)));
+      return 0;
     case gen::MIG_mach_vm_allocate: {
       // address, size, flags
       uint64_t addr = arg<uint64_t>(rq, 0);

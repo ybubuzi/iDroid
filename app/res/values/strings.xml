@@ -44,6 +44,8 @@
     <string name="gpu_apps">The GPU can draw the faces and apps of the watch; the screen is put together on the processor.</string>
     <string name="gpu_no_host">This build of the app has no GPU support: iOS will draw on the processor.</string>
     <string name="gpu_refused">The GPU cannot draw for iOS: iOS will draw on the processor (slower).</string>
+    <string name="gpu_detail_missing">The GPU probe detail was not recorded.</string>
+    <string name="gpu_copy">Copy</string>
 
     <string name="background_title">Running in the background</string>
     <string name="background_body">iOS is hundreds of processes. Android stops the extra processes of an app beyond 32 (the “phantom process” limit) unless the limit is lifted, and that would stop iOS.</string>

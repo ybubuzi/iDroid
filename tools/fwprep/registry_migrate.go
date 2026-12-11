@@ -115,8 +115,8 @@ func maxRegistryID(v value) uint64 {
 }
 
 // Legacy local IPSW installs only have the generated registry. Replace or add the
-// battery service and add the motion sensors' services under AppleARMPE while preserving
-// every other registry entry.
+// battery service and add the motion sensors' and the ringer's services under AppleARMPE
+// while preserving every other registry entry.
 func migrateRegistry(dir string) error {
 	path := filepath.Join(dir, registryFile)
 	v, err := readRegistry(path)
@@ -150,7 +150,7 @@ func migrateRegistry(dir string) error {
 		if !battery {
 			services = append(services, nodeValue(batteryService(next)))
 		}
-		for _, n := range motionServices(&ids{}) {
+		for _, n := range append(motionServices(&ids{}), ringerService(&ids{})) {
 			if !names[vStr(n.name)] {
 				n.id = next.take()
 				services = append(services, nodeValue(n))

@@ -30,8 +30,9 @@ int32_t pid_of_task(int t);
 int task_create_for_spawn(int32_t pid, int parent_task);
 void become_task(int task);
 void task_destroy(int task);
-// A send right to task t's task port, inserted into this task's space.
-uint32_t task_port_name(int task);
+// A send right to task t's task port, inserted into this task's space; with a pid, only
+// while task t is that process's (0 when it is not).
+uint32_t task_port_name(int task, int32_t pid = -1);
 // Task special ports (TASK_BOOTSTRAP_PORT 4, ...): get inserts a send right into this
 // task's space; set takes a name from this task's space.
 int special_port_get(int task, int which, uint32_t* name);
@@ -48,6 +49,23 @@ uint64_t semaphore_destroy(uint32_t name);
 uint64_t semaphore_signal(uint32_t name, bool all);
 // timeout_ns < 0: forever. Returns KERN_SUCCESS or KERN_OPERATION_TIMED_OUT.
 uint64_t semaphore_wait(uint32_t name, int64_t timeout_ns);
+
+// Mach eventlinks: a pair of ends, a send right to each in the caller's space.
+void eventlink_create(uint32_t names[2]);
+// Ends the eventlink: both ends stay ports, and their waits and signals return KERN_TERMINATED.
+// Consumes the send right `name` holds, as mach_eventlink_destroy does.
+uint64_t eventlink_destroy(uint32_t name);
+// How a thread is associated with an end: none (disassociates), the one thread, or
+// whichever thread waits (MELA_OPTION_ASSOCIATE_ON_WAIT). KERN_TERMINATED once it ended.
+inline constexpr uint8_t kEventlinkNoThread = 0, kEventlinkThread = 1, kEventlinkOnWait = 2;
+uint64_t eventlink_associate(uint32_t name, uint8_t mode);
+// Counts one on the other end and wakes its waiter.
+uint64_t eventlink_signal(uint32_t name);
+// Waits until this end's count is past *count (after signaling the other end, with
+// `signal`), and sets *count to it (timed out: to the count it had when the wait began).
+// timeout_ns < 0: forever; 0: not at all. Returns a kern_return_t: 0, KERN_INVALID_ARGUMENT
+// (no thread associated), KERN_OPERATION_TIMED_OUT or KERN_TERMINATED.
+uint64_t eventlink_wait(uint32_t name, uint64_t* count, bool signal, int64_t timeout_ns);
 
 // A new kernel-object port (thread, semaphore, ...) with a send right in the task's
 // space; returns its name.

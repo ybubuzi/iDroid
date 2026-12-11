@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # The upstream sources the GPU path is built from, each at the commit this tree was made
-# against, with this tree's changes on top where gpu/patches has them:
+# against (gpu/sources.lock names them), with this tree's changes on top where gpu/patches has
+# them:
 #   reims-vgpu      the host library (Metal's commands carried out on Vulkan), the guest's
 #                   Metal bundle and the wire between them
 #   metal2vulkan    the library's Vulkan runtime
@@ -22,17 +23,27 @@
 #                                 patches or the pin changed under it)
 #   scripts/gpu-sources.sh save   writes the working copies' commits back to gpu/patches (work
 #                                 on the sources there, commit, then save and commit the patches)
+# Names after that are the sources it is about, all of them where there is none
+# (scripts/gpu-sources.sh reims-vgpu metal2vulkan: the two with patches, and no Mesa).
 # IDROID_GPU_SRC names another directory than work/src. gpu/README.md, "The patches", says how
 # to change a patch, move to a newer upstream commit and send a patch upstream.
 set -eu
 . "$(dirname "$0")/../gpu/env.sh"
-SOURCES="reims-vgpu https://github.com/steelbrain/reims-vgpu abc5591f05303feed659d4236edfdef15c03aec7
-metal2vulkan https://github.com/steelbrain/metal2vulkan ea3ae5c095719234b213ec521b67e16b5dffc6d5
-libadrenotools https://github.com/bylaws/libadrenotools 8fae8ce254dfc1344527e05301e43f37dea2df80
-mesa https://gitlab.freedesktop.org/mesa/mesa.git fe24cbaefe403aad62f8f4705612a68cbf68cc9a"
+SOURCES=$(grep -v -e '^#' -e '^$' "$REPO/gpu/sources.lock")
+save=
+if [ "${1:-}" = save ]; then save=1 && shift; fi
+for name in "$@"; do
+    if ! echo "$SOURCES" | grep -q "^$name "; then
+        echo "gpu-sources.sh: $name is no source of gpu/sources.lock" >&2
+        exit 2
+    fi
+done
 status=0
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+# The script's end is its last line alone. A bash that stops reading it before (macOS's, 3.2,
+# at a line it cannot parse, under -e) leaves with this trap's status, which would be success.
+finished=
+trap 'rm -rf "$tmp"; [ -n "$finished" ] || exit 1' EXIT
 
 # git as the series is written and applied: with nobody's own configuration (a diff algorithm,
 # a signing key), and as one committer, so a series reads and applies the same from any clone.
@@ -159,7 +170,8 @@ apply() {
 while read -r name url rev; do
     dir=$GPU_SRC/$name
     p=$REPO/gpu/patches/$name
-    if [ "${1:-}" = save ]; then
+    if [ $# -gt 0 ] && ! echo " $* " | grep -q " $name "; then continue; fi
+    if [ -n "$save" ]; then
         [ -d "$p" ] || continue
         if [ -d "$dir/.git/rebase-apply" ] || [ -d "$dir/.git/rebase-merge" ]; then
             echo "$name: $dir is in the middle of a git am or rebase: finish it, then save"
@@ -280,4 +292,5 @@ while read -r name url rev; do
         status=1
     fi
 done <<< "$SOURCES"
+finished=1
 exit $status

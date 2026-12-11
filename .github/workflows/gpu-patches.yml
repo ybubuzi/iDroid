@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Checks gpu/patches as the series of commits it is (scripts/test-gpu-patches.sh), where the
+# patches, the pinned commits or the scripts that apply them change. The APK workflow builds
+# what the whole series leaves; this one says of each patch that it applies, reads as
+# scripts/gpu-sources.sh save writes it, and compiles by itself.
+#
+# The cargo target directories and registry are kept between runs. The working copies are
+# not: they are cloned anew, which is also the check that a new clone works.
+name: GPU patches
+
+on:
+  push:
+    branches: [main, 'ci/**']
+    paths:
+      - 'gpu/patches/**'
+      - 'gpu/sources.lock'
+      - 'gpu/env.sh'
+      - 'scripts/gpu-sources.sh'
+      - 'scripts/test-gpu-patches.sh'
+      - '.github/workflows/gpu-patches.yml'
+  pull_request:
+    paths:
+      - 'gpu/patches/**'
+      - 'gpu/sources.lock'
+      - 'gpu/env.sh'
+      - 'scripts/gpu-sources.sh'
+      - 'scripts/test-gpu-patches.sh'
+      - '.github/workflows/gpu-patches.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: gpu-patches-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  series:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            build/gpu-patches/target-metal2vulkan
+            build/gpu-patches/target-reims-vgpu
+          key: gpu-patches-${{ hashFiles('gpu/sources.lock', 'gpu/patches/**') }}
+          restore-keys: gpu-patches-
+      - name: The series apply and read as saved
+        run: scripts/test-gpu-patches.sh series
+      - name: Toolchains
+        run: |
+          # The ones the sources' rust-toolchain.toml files name.
+          for d in build/gpu-patches/metal2vulkan build/gpu-patches/reims-vgpu; do
+            (cd $d && rustup toolchain install)
+          done
+      - name: Each commit compiles
+        run: scripts/test-gpu-patches.sh commits

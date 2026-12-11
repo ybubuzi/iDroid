@@ -61,6 +61,14 @@ jobs:
           test -d "$NDK"
           echo "ANDROID_NDK=$NDK" >> "$GITHUB_ENV"
           command -v ninja >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q ninja-build; }
+      # The scripts also run under macOS's /bin/bash, 3.2 (the APK workflow, a developer's Mac),
+      # which does not read everything a newer bash does (a case inside a command substitution).
+      - name: Scripts as bash 3.2 reads them
+        run: |
+          docker run --rm -v "$PWD":/r:ro bash:3.2 bash -c '
+            status=0
+            for f in $(find /r/scripts /r/gpu -name "*.sh"); do bash -n "$f" || status=1; done
+            exit $status'
       - name: ikernel
         run: scripts/build.sh
       - name: Host tests
@@ -84,8 +92,13 @@ jobs:
           [ "$BASE" != "$(git rev-parse HEAD)" ] || BASE=$(git rev-parse HEAD^)
           echo "base: $(git log -1 --format='%h %s' "$BASE")"
           git worktree add -q --detach "$RUNNER_TEMP/base" "$BASE"
-          "$RUNNER_TEMP/base/scripts/build.sh"
-          cp "$RUNNER_TEMP/base/build/android/ikernel" build/android/ikernel-base
+          # A base that does not build has nothing to compare with: the change that mends it
+          # is not failed for what it mends, and the guest job goes without the comparison.
+          if "$RUNNER_TEMP/base/scripts/build.sh"; then
+            cp "$RUNNER_TEMP/base/build/android/ikernel" build/android/ikernel-base
+          else
+            echo "::warning::the base ($(git log -1 --format=%h "$BASE")) does not build: no comparison of base against head"
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: android-arm64
@@ -94,6 +107,7 @@ jobs:
             build/android/ikernel-base
             build/host/locktest
             build/host/pathtest
+            build/host/stattest
           if-no-files-found: error
 
   fwprep:
@@ -196,7 +210,8 @@ jobs:
           [ "$(df --output=avail -BG "$IDROID_LOCAL_DIR" | tail -1 | tr -dc 0-9)" -ge 40 ]
       - name: fwprep
         run: |
-          chmod 755 build/android/ikernel build/android/ikernel-base build/host/locktest build/host/pathtest build/guest/*
+          chmod 755 build/android/ikernel build/host/locktest build/host/pathtest build/guest/*
+          [ ! -e build/android/ikernel-base ] || chmod 755 build/android/ikernel-base
           scripts/build-fwprep.sh host
       - name: IPSW
         run: |
@@ -219,5 +234,7 @@ jobs:
         run: scripts/test-abi.sh
       - name: Basic operations, base against head
         run: |
+          # No base where the base did not build (the build job says so).
+          [ -e build/android/ikernel-base ] || { echo "no ikernel of the base: nothing to compare"; exit 0; }
           scripts/bench-compare.py --summary "$GITHUB_STEP_SUMMARY" "$IDROID_LOCAL_DIR/root" \
             build/android/ikernel-base build/android/ikernel

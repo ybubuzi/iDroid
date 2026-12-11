@@ -447,6 +447,7 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	// The motion sensors: the phone's (a watch's are not fed by anything yet).
 	if !watch {
 		services = append(services, motionServices(id)...)
+		services = append(services, ringerService(id))
 	}
 
 	services = append(services, batteryService(id))
@@ -582,6 +583,14 @@ func motionServices(id *ids) []*regNode {
 		hidService(id, "orientation", "Device Orientation", 0x20, 0x8A, nil)}
 }
 
+// The ring/silent switch: a telephony device whose Ringer key (0x2E) is down at ring. At start
+// backboardd asks the built-in telephony device for the key, and without one it takes the
+// switch for at silent: the ringer's HUD showed silent mode, on every boot. The kernel
+// answers with the host's ringer mode.
+func ringerService(id *ids) *regNode {
+	return hidService(id, "ringer", "Ringer", 0x0B, 0x01, nil)
+}
+
 func (s *ser) bytes(b []byte) {
 	s.out = append(s.out, b...)
 	for len(s.out)%4 != 0 {
@@ -675,7 +684,7 @@ func makeRegistry(devicetree, out string, camera bool) error {
 
 // Bump whenever what buildRegistry makes changes: a root made before is made again at its
 // next boot (refreshRegistry).
-const registryVersion = "5\n"
+const registryVersion = "6\n"
 
 // The same for what buildRegistry makes of a watch's tree alone, so that a change there makes
 // the watches' registries again and leaves the phones' (which keep no tree to make one from
@@ -724,7 +733,7 @@ func refreshRegistry(root, tree string) (bool, error) {
 		return false, fmt.Errorf("read retained device tree: %w", keptErr)
 	}
 	switch string(stamp) {
-	case "", "1\n", "2\n", "3\n", "4\n":
+	case "", "1\n", "2\n", "3\n", "4\n", "5\n":
 		return true, migrateRegistry(dir)
 	default:
 		return false, fmt.Errorf("cannot migrate registry version %q without its device tree", stamp)
