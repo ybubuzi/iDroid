@@ -23,7 +23,7 @@ class Lock {
  public:
   void lock() {
     int c = 0;
-    if (s_.compare_exchange_strong(c, 1, std::memory_order_acquire)) { owner_ = gettid(); return; }
+    if (s_.compare_exchange_strong(c, 1, std::memory_order_acquire)) { owner_.store(gettid(), std::memory_order_relaxed); return; }
     if (c != 2) c = s_.exchange(2, std::memory_order_acquire);
     int waits = 0;
     while (c != 0) {
@@ -31,13 +31,13 @@ class Lock {
       struct timespec ts{5, 0};
       if (futex_call(&s_, FUTEX_WAIT_PRIVATE, 2, &ts) != 0 && errno == ETIMEDOUT && ++waits == 1)
         logf("ikernel: kernel lock %p held > 5 s by tid %d (waiter tid %d)", static_cast<void*>(this),
-             owner_.load(), static_cast<int>(gettid()));
+             owner_.load(std::memory_order_relaxed), static_cast<int>(gettid()));
       c = s_.exchange(2, std::memory_order_acquire);
     }
-    owner_ = gettid();
+    owner_.store(gettid(), std::memory_order_relaxed);
   }
   void unlock() {
-    owner_ = 0;
+    owner_.store(0, std::memory_order_relaxed);
     if (s_.exchange(0, std::memory_order_release) == 2) futex_call(&s_, FUTEX_WAKE_PRIVATE, 1);
   }
 

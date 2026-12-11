@@ -25,6 +25,7 @@
 #include <cstring>
 
 #include "commpage.h"
+#include "cpu_topo.h"
 #include "darwin.h"
 #include "ipc.h"
 #include "kevent.h"
@@ -281,6 +282,12 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   snprintf(g_exe_path, 1024, "%s", path_buf);
   snprintf(self().path, sizeof self().path, "%s", path_buf);
   set_comm(self(), path_buf);
+  if (strstr(path_buf, ".appex/") == nullptr &&
+      (strcmp(self().comm, "SpringBoard") == 0 || strcmp(self().comm, "backboardd") == 0 ||
+       strstr(path_buf, "/Applications/") != nullptr ||
+       strstr(path_buf, "/Bundle/Application/") != nullptr)) {
+    cpu_topo::apply_qos(6);  // USER_INTERACTIVE -> nice -8 + P-cores
+  }
   {
     // The host thread name shows the guest program in ps/top (15 characters).
     const char* base = strrchr(path_buf, '/');

@@ -25,6 +25,7 @@
 
 #include "battery.h"
 #include "commpage.h"
+#include "cpu_topo.h"
 #include "gpu.h"
 #include "hostlink.h"
 #include "iosurface.h"
@@ -685,6 +686,22 @@ void size_disk() {
   }
 }
 
+void apply_display_scale() {
+  const auto& id = identity::get();
+  if (id.display_scale) {
+    for (auto& n : g_nodes) {
+      if (n.name != "chosen") continue;
+      for (auto& kv : n.props.dict) {
+        if (kv.first == "display-scale" && kv.second.t == Value::kData && kv.second.s.size() == 4) {
+          memcpy(kv.second.s.data(), &id.display_scale, 4);
+        }
+      }
+    }
+  }
+  logf("ikernel: display profile: %ux%u @ %u ppi (scale=%u)",
+       id.panel_width, id.panel_height, id.panel_ppi, id.display_scale);
+}
+
 void load() {
   if (g_loaded) return;
   g_loaded = true;
@@ -708,6 +725,7 @@ void load() {
   if (!BinParser(buf.data(), buf.size()).parse(&root)) fatal("IOKit registry: bad file");
   add_node(root, -1);
   size_disk();
+  apply_display_scale();
   add_accelerator();
   for (size_t i = 0; i < g_nodes.size() && g_battery < 0; ++i)
     if (conforms(g_nodes[i], "IOPMPowerSource")) g_battery = static_cast<int>(i);
@@ -1211,6 +1229,7 @@ void frames_note(uint64_t taken_ms, uint64_t queued_ms) {
 }
 
 void* show_swaps(void*) {
+  cpu_topo::apply_qos(6);
   std::vector<SwapEvent> shown;  // the signals of the swap on the glass
   bool settle = false;
   for (;;) {

@@ -31,6 +31,7 @@ void apply(const char* k, const char* v) {
   else if (!strcmp(k, "panel_width")) g_id.panel_width = static_cast<uint32_t>(atoi(v));
   else if (!strcmp(k, "panel_height")) g_id.panel_height = static_cast<uint32_t>(atoi(v));
   else if (!strcmp(k, "panel_ppi")) g_id.panel_ppi = static_cast<uint32_t>(atoi(v));
+  else if (!strcmp(k, "display_scale")) g_id.display_scale = static_cast<uint32_t>(atoi(v));
 }
 
 }  // namespace

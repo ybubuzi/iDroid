@@ -19,6 +19,7 @@ struct Identity {
   char kern_version[192] =
       "Darwin Kernel Version 27.2.0: Tue Oct 13 21:26:30 PDT 2026; root:xnu-13432.42.3~28/RELEASE_ARM64_T8110";
   uint32_t panel_width = 1170, panel_height = 2532, panel_ppi = 460;
+  uint32_t display_scale = 0;  // 0: keep registry.bin default; 2/3: override chosen/display-scale
 };
 
 // Read once a process, from the root set at start.

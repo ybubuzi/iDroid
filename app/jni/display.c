@@ -230,7 +230,8 @@ static void boost_gpuhost_threads(void) {
                  strncmp(tcomm, "m2v-submit", 10) == 0 ||
                  strncmp(tcomm, "m2v-complete", 12) == 0 ||
                  strncmp(tcomm, "VsyncReceiver", 13) == 0 ||
-                 strncmp(tcomm, "ImageReader", 11) == 0) {
+                 strncmp(tcomm, "ImageReader", 11) == 0 ||
+                 strncmp(tcomm, "libgpuhost.so", 13) == 0) {
         ++matched;
         if (setpriority(PRIO_PROCESS, (id_t)tid, -8) == 0) ++prio_ok;
         if (g_has_p_cores && sched_setaffinity((pid_t)tid, sizeof g_p_mask, &g_p_mask) == 0) ++aff_ok;
@@ -481,6 +482,7 @@ static void serve(int fd) {
       pthread_mutex_unlock(&g_lock);
       if (t0 - g_last_gpu_scan_ns > 3000000000LL) {
         g_last_gpu_scan_ns = t0;
+        if (g_has_p_cores) sched_setaffinity(0, sizeof g_p_mask, &g_p_mask);
         boost_gpuhost_threads();
       }
       if (resized) tell_frame_size();
@@ -512,6 +514,7 @@ static void* listen_main(void* arg) {
   pthread_mutex_lock(&g_lock);
   hint_init_for_tid((int32_t)syscall(SYS_gettid));
   pthread_mutex_unlock(&g_lock);
+  if (g_has_p_cores) sched_setaffinity(0, sizeof g_p_mask, &g_p_mask);
   struct sockaddr_un sa = {0};
   sa.sun_family = AF_UNIX;
   const size_t n = strlen(IDROID_DISPLAY_LINK_NAME);
