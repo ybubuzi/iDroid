@@ -5,7 +5,10 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <asm/hwcap.h>
+#include <sys/auxv.h>
 #include <sys/sysinfo.h>
+#include "cpu_topo.h"
 #include <sys/uio.h>
 #include <unistd.h>
 
@@ -49,6 +52,8 @@ struct Entry {
 };
 
 int ncpu() { return static_cast<int>(sysconf(_SC_NPROCESSORS_CONF)); }
+int hwcap(unsigned long bit) { return (getauxval(AT_HWCAP) & bit) != 0 ? 1 : 0; }
+int hwcap2(unsigned long bit) { return (getauxval(AT_HWCAP2) & bit) != 0 ? 1 : 0; }
 int64_t memsize() {
   struct sysinfo si;
   sysinfo(&si);
@@ -119,7 +124,7 @@ const Entry kEntries[] = {
     {"kern.prng.user_reseed_count", {0}, [] { return i64(0); }},
     {"vm.ecc.enabled", {0}, [] { return i32(0); }},
     {"kern.bootobjectspath", {0}, [] { return str(""); }},
-    {"kern.memorystatus_level", {0}, [] { return i32(80); }},
+    {"kern.memorystatus_level", {0}, [] { return i32(proc::memorystatus_level()); }},
     {"hw.machine", {6, 1}, [] { return str(identity::get().machine); }},
     {"hw.model", {6, 2}, [] { return str(identity::get().board); }},
     {"hw.ncpu", {6, 3}, [] { return i32(ncpu()); }},
@@ -147,21 +152,52 @@ const Entry kEntries[] = {
     {"hw.pagesize32", {0}, [] { return i64(16384); }},
     {"hw.targettype", {0}, [] { return str(identity::get().target_type); }},
     {"hw.product", {0}, [] { return str(identity::get().machine); }},
-    {"hw.nperflevels", {0}, [] { return i32(1); }},
-    {"hw.perflevel0.physicalcpu", {0}, [] { return i32(ncpu()); }},
-    {"hw.perflevel0.logicalcpu", {0}, [] { return i32(ncpu()); }},
-    {"hw.perflevel0.physicalcpu_max", {0}, [] { return i32(ncpu()); }},
-    {"hw.perflevel0.logicalcpu_max", {0}, [] { return i32(ncpu()); }},
+    {"hw.nperflevels", {0}, [] { return i32(cpu_topo::info().heterogeneous ? 2 : 1); }},
+    {"hw.perflevel0.name", {0}, [] { return str("Performance"); }},
+    {"hw.perflevel0.physicalcpu", {0}, [] { return i32(cpu_topo::info().p_cpus); }},
+    {"hw.perflevel0.logicalcpu", {0}, [] { return i32(cpu_topo::info().p_cpus); }},
+    {"hw.perflevel0.physicalcpu_max", {0}, [] { return i32(cpu_topo::info().p_cpus); }},
+    {"hw.perflevel0.logicalcpu_max", {0}, [] { return i32(cpu_topo::info().p_cpus); }},
+    {"hw.perflevel1.name", {0}, [] { return str("Efficiency"); }},
+    {"hw.perflevel1.physicalcpu", {0}, [] { return i32(cpu_topo::info().e_cpus); }},
+    {"hw.perflevel1.logicalcpu", {0}, [] { return i32(cpu_topo::info().e_cpus); }},
+    {"hw.perflevel1.physicalcpu_max", {0}, [] { return i32(cpu_topo::info().e_cpus); }},
+    {"hw.perflevel1.logicalcpu_max", {0}, [] { return i32(cpu_topo::info().e_cpus); }},
     {"hw.optional.arm64", {0}, [] { return i32(1); }},
     {"hw.optional.neon", {0}, [] { return i32(1); }},
     {"hw.optional.floatingpoint", {0}, [] { return i32(1); }},
-    {"hw.optional.armv8_crc32", {0}, [] { return i32(1); }},
-    {"hw.optional.arm.FEAT_LSE", {0}, [] { return i32(1); }},
+    {"hw.optional.armv8_crc32", {0}, [] { return i32(hwcap(HWCAP_CRC32)); }},
+    {"hw.optional.armv8_1_atomics", {0}, [] { return i32(hwcap(HWCAP_ATOMICS)); }},
+    {"hw.optional.armv8_2_fhm", {0}, [] { return i32(hwcap(HWCAP_ASIMDFHM)); }},
+    {"hw.optional.armv8_2_sha3", {0}, [] { return i32(hwcap(HWCAP_SHA3)); }},
+    {"hw.optional.armv8_2_sha512", {0}, [] { return i32(hwcap(HWCAP_SHA512)); }},
+    {"hw.optional.armv8_3_compnum", {0}, [] { return i32(hwcap(HWCAP_FCMA)); }},
+    {"hw.optional.arm.FEAT_LSE", {0}, [] { return i32(hwcap(HWCAP_ATOMICS)); }},
+    {"hw.optional.arm.FEAT_LSE2", {0}, [] { return i32(hwcap(HWCAP_USCAT)); }},
+    {"hw.optional.arm.FEAT_FP16", {0}, [] { return i32(hwcap(HWCAP_FPHP)); }},
+    {"hw.optional.arm.FEAT_FHM", {0}, [] { return i32(hwcap(HWCAP_ASIMDFHM)); }},
+    {"hw.optional.arm.FEAT_DotProd", {0}, [] { return i32(hwcap(HWCAP_ASIMDDP)); }},
+    {"hw.optional.arm.FEAT_FCMA", {0}, [] { return i32(hwcap(HWCAP_FCMA)); }},
+    {"hw.optional.arm.FEAT_JSCVT", {0}, [] { return i32(hwcap(HWCAP_JSCVT)); }},
+    {"hw.optional.arm.FEAT_LRCPC", {0}, [] { return i32(hwcap(HWCAP_LRCPC)); }},
+    {"hw.optional.arm.FEAT_LRCPC2", {0}, [] { return i32(hwcap(HWCAP_ILRCPC)); }},
+    {"hw.optional.arm.FEAT_SHA3", {0}, [] { return i32(hwcap(HWCAP_SHA3)); }},
+    {"hw.optional.arm.FEAT_SHA512", {0}, [] { return i32(hwcap(HWCAP_SHA512)); }},
+    {"hw.optional.arm.FEAT_FlagM", {0}, [] { return i32(hwcap(HWCAP_FLAGM)); }},
+    {"hw.optional.arm.FEAT_FlagM2", {0}, [] { return i32(hwcap2(HWCAP2_FLAGM2)); }},
+    {"hw.optional.arm.FEAT_FRINTTS", {0}, [] { return i32(hwcap2(HWCAP2_FRINT)); }},
+    {"hw.optional.arm.FEAT_I8MM", {0}, [] { return i32(hwcap2(HWCAP2_I8MM)); }},
+    {"hw.optional.arm.FEAT_BF16", {0}, [] { return i32(hwcap2(HWCAP2_BF16)); }},
+    {"hw.optional.arm.FEAT_DIT", {0}, [] { return i32(hwcap(HWCAP_DIT)); }},
+    {"hw.optional.arm.FEAT_DPB", {0}, [] { return i32(hwcap(HWCAP_DCPOP)); }},
+    {"hw.optional.arm.FEAT_DPB2", {0}, [] { return i32(hwcap2(HWCAP2_DCPODP)); }},
+    {"hw.optional.arm.FEAT_SB", {0}, [] { return i32(hwcap(HWCAP_SB)); }},
+    {"hw.optional.arm.FEAT_BTI", {0}, [] { return i32(hwcap2(HWCAP2_BTI)); }},
     {"hw.optional.arm.FEAT_SME", {0}, [] { return i32(0); }},
     {"hw.optional.arm.FEAT_SME2", {0}, [] { return i32(0); }},
-    {"hw.optional.arm.FEAT_PAuth", {0}, [] { return i32(1); }},
+    {"hw.optional.arm.FEAT_PAuth", {0}, [] { return i32(hwcap(HWCAP_PACA)); }},
     {"hw.optional.amx_version", {0}, [] { return i32(0); }},
-    {"vm.memory_pressure", {0}, [] { return i32(0); }},
+    {"vm.memory_pressure", {0}, [] { return i32(proc::memory_pressure()); }},
     {"vm.page_free_count", {0}, [] { return i32(100000); }},
     {"vm.vm_page_free_target", {0}, [] { return i32(4000); }},
     {"vm.shared_region_pager_reclaimed", {0}, [] { return i32(0); }},

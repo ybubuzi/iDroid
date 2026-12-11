@@ -27,6 +27,7 @@
 #include "commpage.h"
 #include "hostlink.h"
 #include "iokit.h"
+#include "cpu_topo.h"
 #include "darwin.h"
 #include "loader.h"
 #include "log.h"
@@ -1552,7 +1553,19 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_bsdthread_terminate: return threads::bsdthread_terminate(c, a);
     case B_workq_open: return Sys::ok();
     case B_workq_kernreturn: return threads::workq_kernreturn(c, a);
-    case B_bsdthread_ctl: return Sys::ok();
+    case B_bsdthread_ctl: {
+      uint32_t cmd = static_cast<uint32_t>(a[0]);
+      uint32_t qos = 0;
+      if (cmd == 0x100) {  // BSDTHREAD_CTL_SET_SELF(priority, voucher, flags)
+        qos = cpu_topo::qos_from_pthread_priority(a[1]);
+      } else if (cmd == 0x10 && a[2] && vm::range_in_guest(a[2], 8)) {  // BSDTHREAD_CTL_SET_QOS
+        uint64_t pp = 0;
+        memcpy(&pp, gp<uint8_t>(a[2]), 8);
+        qos = cpu_topo::qos_from_pthread_priority(pp);
+      }
+      if (qos) cpu_topo::apply_qos(qos);
+      return Sys::ok();
+    }
     case B___semwait_signal: case B___semwait_signal_nocancel: {
       // (cond_sem, mutex_sem, timeout, relative, tv_sec, tv_nsec): nanosleep and the
       // legacy condition variables.

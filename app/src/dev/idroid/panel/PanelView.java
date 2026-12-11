@@ -831,6 +831,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private boolean touch(MotionEvent e) {
         if (link == null) return false;
         int action = e.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) DisplayLink.boost();
         synchronized (lock) {
             if (splashStart != 0) {  // the animation covers the panel: iOS gets no touch it cannot show
                 if (up(SystemClock.uptimeMillis()) && splashFade == 0 && action == MotionEvent.ACTION_DOWN) {
@@ -855,6 +856,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             }
             return true;
         }
+        if (action == MotionEvent.ACTION_DOWN) GpuWarm.touch(getContext());  // what it starts comes once it lifts or moves
         switch (action) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {

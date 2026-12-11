@@ -25,6 +25,7 @@
 #include <cstring>
 
 #include "darwin.h"
+#include "cpu_topo.h"
 #include "log.h"
 #include "memobj.h"
 #include "path.h"
@@ -1293,7 +1294,23 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       *out = Sys::ok();
       return true;
     case B_getpriority: *out = Sys::ok(0); return true;
-    case B_setpriority: *out = Sys::ok(); return true;
+    case B_setpriority: {
+      int which = static_cast<int>(a[0]);
+      int who = static_cast<int>(a[1]);
+      int prio = static_cast<int>(static_cast<int32_t>(a[2]));
+      if (who == 0) {
+        if (which == 3 || which == 4) {  // PRIO_DARWIN_THREAD / PRIO_DARWIN_PROCESS
+          if (prio == 0x1000) cpu_topo::apply_qos(2);       // PRIO_DARWIN_BG -> efficiency cores + nice 15
+          else if (prio == 0) cpu_topo::apply_qos(4);       // restore default
+        } else if (which == 0) {  // PRIO_PROCESS
+          if (prio < -8) prio = -8;
+          if (prio > 19) prio = 19;
+          setpriority(PRIO_PROCESS, 0, prio);
+        }
+      }
+      *out = Sys::ok();
+      return true;
+    }
     case B_mount: case B_unmount:
       ILOG(kMissing, "%s %s: pretended", bsd_name(n), n == B_mount ? gstr(a[1]) : gstr(a[0]));
       *out = Sys::ok();

@@ -15,6 +15,7 @@
 #include <ctime>
 
 #include "darwin.h"
+#include "cpu_topo.h"
 #include "log.h"
 #include "signals.h"
 #include "vm.h"
@@ -92,6 +93,7 @@ struct Worker {
   Worker* next_idle = nullptr;
   uint64_t serving_wl = 0;
   bool constrained = false;  // counted in g_constrained while it runs its request
+  int8_t last_tier = -128;
 };
 
 Lock g_wq_lock;
@@ -291,6 +293,8 @@ void park_until_request(Worker* w) {
 
 bool wq_start_regs(Worker* w, uint32_t flags, GuestRegs* r) {
   if (!flags) flags = w->req.upcall_flags;
+  uint32_t qos = (flags & 0x00004000) ? (flags & 0xfff) : ((flags & kFlagManager) ? 5 : 4);
+  cpu_topo::apply_qos(qos, &w->last_tier);
   return wq_regs(*w, flags, false, r);
 }
 
@@ -314,7 +318,10 @@ void park_worker(trap::Ctx& c, uint64_t changes, int nchanges, bool kevent_threa
   GuestRegs r;
   if (workloop) {
     // Same workloop again if it still has work (its changes applied first).
-    if (wq_regs(*w, w->req.upcall_flags | kFlagWorkloop | kFlagKevent, true, &r, changes, nchanges)) {
+    uint32_t wl_flags = w->req.upcall_flags | kFlagWorkloop | kFlagKevent;
+    if (wq_regs(*w, wl_flags, true, &r, changes, nchanges)) {
+      uint32_t qos = (wl_flags & 0x00004000) ? (wl_flags & 0xfff) : 4;
+      cpu_topo::apply_qos(qos, &w->last_tier);
       restart(c, r);
       return;
     }
@@ -322,6 +329,11 @@ void park_worker(trap::Ctx& c, uint64_t changes, int nchanges, bool kevent_threa
     while (true) {
       park_until_request(w);
       if (wq_regs(*w, w->req.upcall_flags, true, &r)) break;
+    }
+    {
+      uint32_t f = w->req.upcall_flags;
+      uint32_t qos = (f & 0x00004000) ? (f & 0xfff) : ((f & kFlagManager) ? 5 : 4);
+      cpu_topo::apply_qos(qos, &w->last_tier);
     }
     restart(c, r);
     return;
@@ -338,6 +350,11 @@ void park_worker(trap::Ctx& c, uint64_t changes, int nchanges, bool kevent_threa
   while (true) {
     park_until_request(w);
     if (wq_regs(*w, w->req.upcall_flags, true, &r)) break;
+  }
+  {
+    uint32_t f = w->req.upcall_flags;
+    uint32_t qos = (f & 0x00004000) ? (f & 0xfff) : ((f & kFlagManager) ? 5 : 4);
+    cpu_topo::apply_qos(qos, &w->last_tier);
   }
   restart(c, r);
 }

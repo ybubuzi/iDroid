@@ -6,20 +6,29 @@
 // is copied: not into this process, not into a bitmap.
 //
 // Java (DisplayLink) says what the layer lies on and where; a thread here serves the link.
+#define _GNU_SOURCE
 #include <android/hardware_buffer.h>
 #include <android/log.h>
 #include <android/native_window_jni.h>
 #include <android/surface_control.h>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <jni.h>
 #include <poll.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../../kernel/display_link.h"
@@ -73,6 +82,202 @@ static float g_rate_set;  // what the layer was last told
 static JavaVM* g_vm;
 static jclass g_display_link;
 static jmethodID g_on_frame_size;
+
+// Android ADPF (API 33+ / 35+): resolved dynamically so this library still loads on Android 10+.
+typedef struct APerformanceHintManager APerformanceHintManager;
+typedef struct APerformanceHintSession APerformanceHintSession;
+static APerformanceHintManager* (*g_hint_mgr)(void);
+static APerformanceHintSession* (*g_hint_create)(APerformanceHintManager*, const int32_t*, size_t, int64_t);
+static int (*g_hint_update_target)(APerformanceHintSession*, int64_t);
+static int (*g_hint_report_work)(APerformanceHintSession*, int64_t);
+static int (*g_hint_notify_inc)(APerformanceHintSession*, int, int, const char*);
+static APerformanceHintSession* g_hint_session;
+static int64_t g_hint_target_ns = 8333333LL;  // 120 Hz default until iOS reports its rate
+static int64_t g_last_boost_ns;
+static int64_t g_last_frame_ns;
+static int64_t g_last_gpu_scan_ns;
+static cpu_set_t g_p_mask;
+static int g_p_cpus;
+static int g_has_p_cores;
+
+static int64_t mono_ns(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+static void parse_cpu_list(const char* s, cpu_set_t* out, int* count) {
+  const char* p = s;
+  while (*p) {
+    while (*p == ' ' || *p == '\t' || *p == ',' || *p == '\n' || *p == '\r') ++p;
+    if (!*p) break;
+    char* end = NULL;
+    long a = strtol(p, &end, 10);
+    if (end == p) break;
+    p = end;
+    long b = a;
+    if (*p == '-') {
+      b = strtol(p + 1, &end, 10);
+      if (end > p + 1) p = end;
+    }
+    for (long c = a; c <= b && c >= 0 && c < CPU_SETSIZE; ++c) {
+      if (!CPU_ISSET((int)c, out)) {
+        CPU_SET((int)c, out);
+        ++(*count);
+      }
+    }
+  }
+}
+
+static void detect_p_cores(void) {
+  struct {
+    long max_khz;
+    cpu_set_t mask;
+    int count;
+  } pols[16];
+  memset(pols, 0, sizeof pols);
+  int npol = 0;
+  long min_khz = 0, max_khz = 0;
+  DIR* dir = opendir("/sys/devices/system/cpu/cpufreq");
+  if (!dir) return;
+  struct dirent* e;
+  while ((e = readdir(dir)) != NULL && npol < 16) {
+    if (strncmp(e->d_name, "policy", 6) != 0) continue;
+    char path[320], buf[256];
+    snprintf(path, sizeof path, "/sys/devices/system/cpu/cpufreq/%s/cpuinfo_max_freq", e->d_name);
+    FILE* f = fopen(path, "r");
+    if (!f) continue;
+    long khz = 0;
+    if (fscanf(f, "%ld", &khz) != 1) khz = 0;
+    fclose(f);
+    if (khz <= 0) continue;
+    snprintf(path, sizeof path, "/sys/devices/system/cpu/cpufreq/%s/related_cpus", e->d_name);
+    f = fopen(path, "r");
+    if (!f) continue;
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    CPU_ZERO(&pols[npol].mask);
+    pols[npol].max_khz = khz;
+    parse_cpu_list(buf, &pols[npol].mask, &pols[npol].count);
+    if (pols[npol].count <= 0) continue;
+    if (min_khz == 0 || khz < min_khz) min_khz = khz;
+    if (khz > max_khz) max_khz = khz;
+    ++npol;
+  }
+  closedir(dir);
+  if (npol < 2 || max_khz <= min_khz + min_khz / 10) return;
+  CPU_ZERO(&g_p_mask);
+  g_p_cpus = 0;
+  for (int i = 0; i < npol; ++i) {
+    if (pols[i].max_khz <= min_khz + min_khz / 20) continue;
+    for (int c = 0; c < CPU_SETSIZE; ++c) {
+      if (CPU_ISSET(c, &pols[i].mask) && !CPU_ISSET(c, &g_p_mask)) {
+        CPU_SET(c, &g_p_mask);
+        ++g_p_cpus;
+      }
+    }
+  }
+  g_has_p_cores = (g_p_cpus >= 4);
+}
+
+static void boost_gpuhost_threads(void) {
+  static int last_matched = -1, last_prio = -1, last_aff = -1;
+  uid_t self_uid = getuid();
+  DIR* proc_dir = opendir("/proc");
+  if (!proc_dir) return;
+  int matched = 0, prio_ok = 0, aff_ok = 0;
+  struct dirent* pe;
+  while ((pe = readdir(proc_dir)) != NULL) {
+    if (pe->d_name[0] < '0' || pe->d_name[0] > '9') continue;
+    int pid = atoi(pe->d_name);
+    if (pid <= 0) continue;
+    char path[64], comm[64];
+    struct stat st;
+    snprintf(path, sizeof path, "/proc/%d", pid);
+    if (stat(path, &st) != 0 || st.st_uid != self_uid) continue;
+    snprintf(path, sizeof path, "/proc/%d/comm", pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) continue;
+    ssize_t n = read(fd, comm, sizeof comm - 1);
+    close(fd);
+    if (n <= 0) continue;
+    comm[n] = '\0';
+    if (strncmp(comm, "libgpuhost.so", 13) != 0) continue;
+
+    snprintf(path, sizeof path, "/proc/%d/task", pid);
+    DIR* task_dir = opendir(path);
+    if (!task_dir) continue;
+    struct dirent* te;
+    while ((te = readdir(task_dir)) != NULL) {
+      if (te->d_name[0] < '0' || te->d_name[0] > '9') continue;
+      int tid = atoi(te->d_name);
+      if (tid <= 0) continue;
+      char tpath[64], tcomm[64];
+      snprintf(tpath, sizeof tpath, "/proc/%d/task/%d/comm", pid, tid);
+      int tfd = open(tpath, O_RDONLY | O_CLOEXEC);
+      if (tfd < 0) continue;
+      ssize_t tn = read(tfd, tcomm, sizeof tcomm - 1);
+      close(tfd);
+      if (tn <= 0) continue;
+      tcomm[tn] = '\0';
+      if (strncmp(tcomm, "reims-vgpu.comp", 15) == 0) {
+        setpriority(PRIO_PROCESS, (id_t)tid, 4);
+      } else if (strncmp(tcomm, "reims-vgpu.disp", 15) == 0 ||
+                 strncmp(tcomm, "reims-vgpu.wind", 15) == 0 ||
+                 strncmp(tcomm, "reims-vgpu.grap", 15) == 0 ||
+                 strncmp(tcomm, "reims-vgpu.ctrl", 15) == 0 ||
+                 strncmp(tcomm, "m2v-submit", 10) == 0 ||
+                 strncmp(tcomm, "m2v-complete", 12) == 0 ||
+                 strncmp(tcomm, "VsyncReceiver", 13) == 0 ||
+                 strncmp(tcomm, "ImageReader", 11) == 0) {
+        ++matched;
+        if (setpriority(PRIO_PROCESS, (id_t)tid, -8) == 0) ++prio_ok;
+        if (g_has_p_cores && sched_setaffinity((pid_t)tid, sizeof g_p_mask, &g_p_mask) == 0) ++aff_ok;
+      }
+    }
+    closedir(task_dir);
+  }
+  closedir(proc_dir);
+  if (matched > 0 && (matched != last_matched || prio_ok != last_prio || aff_ok != last_aff)) {
+    last_matched = matched;
+    last_prio = prio_ok;
+    last_aff = aff_ok;
+    LOGI("display link: gpuhost threads boosted: matched=%d prio_ok=%d aff_ok=%d (p_cores=%d)",
+         matched, prio_ok, aff_ok, g_p_cpus);
+  }
+}
+
+static void hint_init_for_tid(int32_t tid) {
+  static int looked;
+  if (!looked) {
+    looked = 1;
+    g_hint_mgr = (APerformanceHintManager* (*)(void))dlsym(RTLD_DEFAULT, "APerformanceHint_getManager");
+    g_hint_create = (APerformanceHintSession* (*)(APerformanceHintManager*, const int32_t*, size_t, int64_t))
+        dlsym(RTLD_DEFAULT, "APerformanceHint_createSession");
+    g_hint_update_target = (int (*)(APerformanceHintSession*, int64_t))
+        dlsym(RTLD_DEFAULT, "APerformanceHint_updateTargetWorkDuration");
+    g_hint_report_work = (int (*)(APerformanceHintSession*, int64_t))
+        dlsym(RTLD_DEFAULT, "APerformanceHint_reportActualWorkDuration");
+    g_hint_notify_inc = (int (*)(APerformanceHintSession*, int, int, const char*))
+        dlsym(RTLD_DEFAULT, "APerformanceHint_notifyWorkloadIncrease");
+  }
+  if (!g_hint_mgr || !g_hint_create || g_hint_session) return;
+  APerformanceHintManager* mgr = g_hint_mgr();
+  if (!mgr) return;
+  int64_t target = g_rate > 10.0f ? (int64_t)(1000000000.0 / g_rate) : g_hint_target_ns;
+  g_hint_target_ns = target;
+  g_hint_session = g_hint_create(mgr, &tid, 1, target);
+  if (g_hint_session) LOGI("display link: ADPF hint session active (target %lld ns)", (long long)target);
+}
+
+static void hint_notify_burst(const char* reason) {  // g_lock held
+  if (!g_hint_session || !g_hint_notify_inc) return;
+  int64_t now = mono_ns();
+  if (now - g_last_boost_ns < 80000000LL) return;  // throttle to <= 12.5 Hz
+  g_last_boost_ns = now;
+  g_hint_notify_inc(g_hint_session, 1 /* cpu */, 1 /* gpu */, reason);
+}
 
 static void set_rate(ASurfaceTransaction* t) {
   static void (*set_strategy)(ASurfaceTransaction*, ASurfaceControl*, float, int8_t, int8_t);
@@ -203,6 +408,8 @@ static void serve(int fd) {
   send_showing();
   pthread_mutex_unlock(&g_lock);
   LOGI("display link: the host is here");
+  boost_gpuhost_threads();
+  g_last_gpu_scan_ns = mono_ns();
   for (;;) {
     struct DisplayPacket p;
     char control[CMSG_SPACE(sizeof(int) * 4)];
@@ -237,11 +444,23 @@ static void serve(int fd) {
       for (int i = 0; slot < 0 && i < kBuffers; ++i)
         if (!g_buffers[i].buffer) slot = i;
       if (slot < 0) slot = (int)(id % kBuffers);
-      if (g_buffers[slot].buffer) AHardwareBuffer_release(g_buffers[slot].buffer);
-      g_buffers[slot] = (struct Buffer){id, buffer, p.c, p.d};
+      if (g_buffers[slot].buffer && g_buffers[slot].id == id) {
+        // The same buffer again (the host forgets what this end knows while the panel has no
+        // surface): the handle held stays. Both carry the buffer's id, which SurfaceFlinger
+        // caches the layer's buffers by; releasing the held one would uncache the id while the
+        // new handle is sent as cached, and each frame in it would be lost ("invalid buffer id").
+        AHardwareBuffer_release(buffer);
+        g_buffers[slot].width = p.c, g_buffers[slot].height = p.d;
+      } else {
+        if (g_buffers[slot].buffer) AHardwareBuffer_release(g_buffers[slot].buffer);
+        g_buffers[slot] = (struct Buffer){id, buffer, p.c, p.d};
+      }
       pthread_mutex_unlock(&g_lock);
     } else if (p.magic == kDisplayFrame) {
+      int64_t t0 = mono_ns();
       pthread_mutex_lock(&g_lock);
+      if (g_last_frame_ns > 0 && t0 - g_last_frame_ns > 50000000LL) hint_notify_burst("idroid-frame");
+      g_last_frame_ns = t0;
       struct Buffer* b = NULL;
       for (int i = 0; i < kBuffers; ++i)
         if (g_buffers[i].buffer && g_buffers[i].id == id) b = &g_buffers[i];
@@ -255,7 +474,15 @@ static void serve(int fd) {
         if (fence >= 0) close(fence);
         send_released(fd, p.c);
       }
+      if (g_hint_session && g_hint_report_work) {
+        int64_t dt = mono_ns() - t0;
+        if (dt > 0) g_hint_report_work(g_hint_session, dt);
+      }
       pthread_mutex_unlock(&g_lock);
+      if (t0 - g_last_gpu_scan_ns > 3000000000LL) {
+        g_last_gpu_scan_ns = t0;
+        boost_gpuhost_threads();
+      }
       if (resized) tell_frame_size();
     } else {
       if (fence >= 0) close(fence);
@@ -279,6 +506,12 @@ static void serve(int fd) {
 
 static void* listen_main(void* arg) {
   (void)arg;
+  detect_p_cores();
+  setpriority(PRIO_PROCESS, 0, -8);
+  if (g_has_p_cores) sched_setaffinity(0, sizeof g_p_mask, &g_p_mask);
+  pthread_mutex_lock(&g_lock);
+  hint_init_for_tid((int32_t)syscall(SYS_gettid));
+  pthread_mutex_unlock(&g_lock);
   struct sockaddr_un sa = {0};
   sa.sun_family = AF_UNIX;
   const size_t n = strlen(IDROID_DISPLAY_LINK_NAME);
@@ -344,6 +577,10 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setFrameRate(JNIEnv* en
   (void)cls;
   pthread_mutex_lock(&g_lock);
   g_rate = hz;
+  if (hz > 10.0f) {
+    g_hint_target_ns = (int64_t)(1000000000.0 / hz);
+    if (g_hint_session && g_hint_update_target) g_hint_update_target(g_hint_session, g_hint_target_ns);
+  }
   if (g_layer && g_rate != g_rate_set) {
     ASurfaceTransaction* t = ASurfaceTransaction_create();
     set_rate(t);
@@ -414,4 +651,13 @@ JNIEXPORT jlong JNICALL Java_dev_idroid_panel_DisplayLink_frameSizeNative(JNIEnv
   jlong size = (jlong)g_frame_width << 32 | (jlong)g_frame_height;
   pthread_mutex_unlock(&g_lock);
   return size;
+}
+
+// Signals an imminent CPU+GPU workload burst (e.g. touch start) via ADPF.
+JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_hintBoost(JNIEnv* env, jclass cls) {
+  (void)env;
+  (void)cls;
+  pthread_mutex_lock(&g_lock);
+  hint_notify_burst("idroid-touch");
+  pthread_mutex_unlock(&g_lock);
 }

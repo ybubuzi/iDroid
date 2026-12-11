@@ -47,6 +47,9 @@ inline constexpr int32_t kProcessGroup = 1;
 // The task index of a live process (-1: none or exited).
 int task_of_pid(int32_t pid);  // -1: no such process
 int32_t host_pid_of(int32_t pid);  // -1: no such process
+// The guest's memorystatus level and pressure under host memory pressure (see proc.cpp: shed_under_pressure).
+int32_t memorystatus_level();
+int32_t memory_pressure();
 // Finds children of this process that died without saying so (see proc.cpp). Returns
 // whether it has children that run.
 bool poll_children();

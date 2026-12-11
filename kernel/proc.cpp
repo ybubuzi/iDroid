@@ -19,6 +19,7 @@
 
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
@@ -95,6 +96,7 @@ struct Proc {
 struct Table {
   shm::Lock lock;
   std::atomic<uint32_t> events;  // bumped on every exec, fork and exit (EVFILT_PROC)
+  std::atomic<int32_t> mem_level;
   void* slots[8];                // shared kernel objects other modules keep (by name below)
   int32_t next_pid;
   Proc procs[kMaxProcs];  // a slot stays taken until the process is reaped
@@ -231,6 +233,7 @@ void* shared_slot(const char* name, size_t size) {
 void init_first(int32_t pid) {
   g = shm::make<Table>();
   g->next_pid = pid + 1;
+  g->mem_level.store(80, std::memory_order_relaxed);
   shared_slot("personas", 32 * 1024);
   shared_slot("fileports", 64 * 1024);
   Proc& p = g->procs[0];
@@ -354,6 +357,113 @@ void on_exit(int status) {
   self().task_gone = true;
 }
 
+// Host memory pressure as the guest's memorystatus level (kern.memorystatus_level,
+// memorystatus_get_level, vm.memory_pressure). iOS sheds processes itself when memory runs out,
+// lowest priority first; pid 1, from poll_children, watches the host's MemAvailable and under
+// pressure sheds on-demand extensions (.appex) first while keeping core daemons and active
+// user apps intact unless pressure is critical.
+int32_t memorystatus_level() {
+  return g ? g->mem_level.load(std::memory_order_relaxed) : 80;
+}
+
+int32_t memory_pressure() {
+  int32_t lvl = memorystatus_level();
+  return lvl >= 40 ? 0 : lvl >= 20 ? 1 : 2;
+}
+
+namespace {
+
+bool core_comm(const char* comm) {
+  static const char* kCore[] = {"launchd",          "SpringBoard",  "backboardd", "runningboardd",
+                                "configd",          "logd",         "tccd",       "securityd",
+                                "notifyd",          "distnoted",    "fseventsd",  "containermanagerd",
+                                "cfprefsd",         "lsd",          "trustd",     "timed",
+                                "powerd",           "UserEventAgent", "mDNSResponder", "audiomxd",
+                                "iconservicesagent", "pluginkitd",  "fontservicesd", "chronod"};
+  for (const char* c : kCore)
+    if (strncmp(comm, c, strlen(c)) == 0) return true;
+  return false;
+}
+
+void shed_under_pressure() {
+  static std::atomic<int64_t> last_ns{0};
+  const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch())
+                          .count();
+  int64_t prev = last_ns.load(std::memory_order_relaxed);
+  if (now - prev < 1000000000LL) return;
+  if (!last_ns.compare_exchange_strong(prev, now)) return;
+
+  long total_kb = 0, avail_kb = 0;
+  if (FILE* f = fopen("/proc/meminfo", "r")) {
+    char line[128];
+    while (fgets(line, sizeof line, f)) {
+      if (sscanf(line, "MemTotal: %ld", &total_kb) == 1) continue;
+      if (sscanf(line, "MemAvailable: %ld", &avail_kb) == 1) break;
+    }
+    fclose(f);
+  }
+  if (total_kb <= 0) return;
+  const long pct = avail_kb * 100 / total_kb;
+  // XNU memorystatus_level is % free memory (100=plenty, 0=exhausted); store in shm so every process sees it.
+  const int32_t lvl = pct >= 25 ? 80 : pct >= 18 ? 60 : pct >= 12 ? 40 : pct >= 7 ? 20 : 5;
+  if (g) g->mem_level.store(lvl, std::memory_order_relaxed);
+  if (pct >= 12) return;
+  const bool severe = pct < 6;
+
+  struct Victim {
+    int32_t pid;
+    int32_t host;
+    int tier;
+    char path[256];
+  };
+  static thread_local Victim victims[kMaxProcs];
+  int n = 0;
+  {
+    shm::Hold h(g->lock);
+    for (auto& p : g->procs) {
+      if (!p.used || p.exited || p.host_pid <= 0 || p.pid == 1) continue;
+      int tier;
+      if (strstr(p.path, ".appex/") != nullptr)
+        tier = 0;  // on-demand extension: shed first, restarted when asked again
+      else if (severe && !core_comm(p.comm)) {
+        if (strstr(p.path, "/Bundle/Application/") != nullptr && pct >= 4) continue;
+        tier = 1;
+      } else
+        continue;
+      victims[n].pid = p.pid;
+      victims[n].host = p.host_pid;
+      victims[n].tier = tier;
+      snprintf(victims[n].path, sizeof victims[n].path, "%s", p.path);
+      ++n;
+    }
+  }
+  // A batch a tick, lowest tier first, with a 20s per-path cooldown.
+  static struct {
+    char path[128];
+    int64_t at_ns;
+  } shed[32];
+  static int shed_next;
+  int killed = 0;
+  for (int tier = 0; tier <= 1 && killed < 8; ++tier) {
+    for (int i = 0; i < n && killed < 8; ++i) {
+      if (victims[i].tier != tier) continue;
+      bool recent = false;
+      for (auto& s : shed)
+        if (s.at_ns && strcmp(s.path, victims[i].path) == 0 && now - s.at_ns < 20000000000LL) recent = true;
+      if (recent) continue;
+      snprintf(shed[shed_next].path, sizeof shed[shed_next].path, "%s", victims[i].path);
+      shed[shed_next].at_ns = now;
+      shed_next = (shed_next + 1) % 32;
+      logf("ikernel: jetsam: pid %d (%s, host %d) shed at memory level %d (available %ld of %ld kB)",
+           victims[i].pid, victims[i].path, victims[i].host, memorystatus_level(), avail_kb, total_kb);
+      if (::kill(victims[i].host, SIGKILL) == 0) ++killed;
+    }
+  }
+}
+
+}  // namespace
+
 // A process that is killed (SIGKILL from another guest, from Android, a crash inside the
 // kernel) never gets to say so. Its parent finds out here: called from time to time in
 // every process that has children, it marks those that have died exited (EVFILT_PROC
@@ -395,6 +505,7 @@ bool poll_children() {
     if (task >= 0) ipc::task_destroy(task);
     shm::wake_all(&g->events);
   }
+  if (self().pid == 1) shed_under_pressure();
   return running;
 }
 

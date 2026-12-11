@@ -14,6 +14,7 @@
 #include <string>
 
 #include "battery.h"
+#include "cpu_topo.h"
 #include "wifi.h"
 #include "mdns_bridge.h"
 #include "gpu.h"
@@ -171,6 +172,12 @@ int main(int argc, char** argv) {
       }
       closedir(d);
     }
+  }
+  cpu_topo::init();
+  {
+    const auto& t = cpu_topo::info();
+    logf("ikernel: cpu topology: total=%d p=%d e=%d heterogeneous=%d",
+         t.total, t.p_cpus, t.e_cpus, t.heterogeneous ? 1 : 0);
   }
   shm::init();
   battery::init();  // before the first fork: every guest process reads the same report
